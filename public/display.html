@@ -137,7 +137,8 @@ function render(state, fresh) {
     if (c.def.type === 'gauge') { if (reg && c.gauge) drawGauge(c, state, reg); continue; }
     if (!reg || !c.value) continue;
 
-    const raw = state.values?.[c.def.key] ?? null;
+    const dayNightKeys = ['morning_actual_kwh', 'day_actual_kwh', 'evening_forecast_kwh', 'evening_actual_kwh', 'deviation_percent'];
+    const raw = dayNightKeys.includes(c.def.key) && state.day_night?.stale ? null : (state.values?.[c.def.key] ?? null);
     const s = MeterUI.scaled(raw, reg, c.def.kw);
     const text = MeterUI.format(s.value, s.precision);
     c.num.textContent = text;
@@ -187,15 +188,27 @@ function drawGauge(c, state, reg) {
   const scaleKw = reg.unit === 'W' || (kw && ['var', 'VA'].includes(reg.unit));
   const divisor = scaleKw ? 1000 : 1;
   const scaleUnit = (scaleKw ? 'k' : '') + reg.unit;
-  const step = niceStep((max - min) / divisor / 5);
+  const step = niceStep((max - min) / divisor / 10);
   const decimals = Math.min(6, Math.max(0, -Math.floor(Math.log10(step))) + (Number.isInteger(step / (10 ** Math.floor(Math.log10(step)))) ? 0 : 1));
-  const first = Math.ceil(min / divisor / step - 1e-10);
-  const last = Math.floor(max / divisor / step + 1e-10);
+  const first = Math.ceil(min / divisor / step * 5 - 1e-10);
+  const last = Math.floor(max / divisor / step * 5 + 1e-10);
+  const bounds = c.gauge.getBoundingClientRect();
+  const pixelScale = Math.min(bounds.width / 200, bounds.height / 125);
+  const fontSize = Math.min(12, Math.max(6, 7 / (pixelScale || 1)));
+  const labels = [];
   let ticks = '';
-  for (let i = first; i <= last && i < first + 10; i++) {
-    const value = i * step * divisor, outer = point(value, 72), inner = point(value, 67), text = point(value, 58);
-    ticks += `<line x1="${outer[0]}" y1="${outer[1]}" x2="${inner[0]}" y2="${inner[1]}" stroke="#aaa" stroke-width="1"/>
-      <text x="${text[0]}" y="${text[1]}" text-anchor="middle" dominant-baseline="middle" fill="#ddd" font-size="6">${esc(MeterUI.format(i * step || 0, decimals))}</text>`;
+  for (let i = first; i <= last && i < first + 55; i++) {
+    const major = i % 5 === 0;
+    const value = i * step / 5 * divisor, outer = point(value, 72), inner = point(value, major ? 66 : 69);
+    ticks += `<line x1="${outer[0]}" y1="${outer[1]}" x2="${inner[0]}" y2="${inner[1]}" stroke="${major ? '#ccc' : '#888'}" stroke-width="${major ? 1 : 0.7}"/>`;
+    if (major) {
+      const text = point(value, 57), label = MeterUI.format(i / 5 * step || 0, decimals);
+      const width = Math.max(fontSize, label.length * fontSize * 0.7), height = fontSize + 2;
+      if (labels.every((p) => Math.abs(p.x - text[0]) >= (p.width + width) / 2 + 2 || Math.abs(p.y - text[1]) >= height)) {
+        labels.push({ x: text[0], y: text[1], width });
+        ticks += `<text x="${text[0]}" y="${text[1]}" text-anchor="middle" dominant-baseline="middle" fill="#ddd" font-size="${fontSize}">${esc(label)}</text>`;
+      }
+    }
   }
   const color = MeterUI.color(levelOf(key, raw, t), state.settings, key) || '#fff';
   const needle = Number.isFinite(raw) ? (() => {
@@ -278,7 +291,10 @@ document.addEventListener('mousemove', () => {
 });
 window.addEventListener('resize', () => {
   fitAll();
-  if (lastState) for (const c of rows.flat()) if (c.def.type === 'chart') drawChart(c, lastState);
+  if (lastState) for (const c of rows.flat()) {
+    if (c.def.type === 'chart') drawChart(c, lastState);
+    else if (c.def.type === 'gauge' && c.gauge && lastState.registers[c.def.key]) drawGauge(c, lastState, lastState.registers[c.def.key]);
+  }
 });
 
 // Nie wygaszaj ekranu (działa tylko przez HTTPS / localhost).

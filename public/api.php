@@ -111,13 +111,60 @@ $state = $readState();
 if (!$state) {
     $output(['ok' => false, 'error' => 'Brak danych z pollera'], 503);
 }
+$keys = ['morning_actual_kwh', 'day_actual_kwh', 'evening_forecast_kwh', 'evening_actual_kwh', 'deviation_percent'];
+$cacheFile = dirname($config['state_file']) . '/day-night-cache.json';
+$cacheKey = date('Y-m-d') . ':' . ($state['day_night_snapshot_key'] ?? '');
+$cache = json_decode((string) @file_get_contents($cacheFile), true);
+$now = time();
+if (!is_array($cache) || ($cache['key'] ?? null) !== $cacheKey || $now < ($cache['checked_at'] ?? 0)
+    || $now - ($cache['checked_at'] ?? 0) >= 10) {
+    $lock = @fopen($cacheFile . '.lock', 'c');
+    if ($lock && flock($lock, LOCK_EX | LOCK_NB)) {
+        $latest = json_decode((string) @file_get_contents($cacheFile), true);
+        if (is_array($latest) && ($latest['key'] ?? null) === $cacheKey
+            && $now >= ($latest['checked_at'] ?? 0) && $now - ($latest['checked_at'] ?? 0) < 10) {
+            $cache = $latest;
+        } else {
+            try {
+                $liveAt = isset($state['updated_at']) ? (int) floor($state['updated_at'] / 1000) : null;
+                $report = DayNight::report($store(), date('Y-m-d', $now), $state['demand']['live_row'] ?? null, $liveAt, $now);
+                $cache = ['key' => $cacheKey, 'checked_at' => $now, 'as_of' => $report['as_of'] ?? null,
+                    'available' => $report['available'], 'stale' => false, 'warnings' => $report['warnings'],
+                    'values' => array_replace(array_fill_keys($keys, null), array_intersect_key($report, array_flip($keys)))];
+            } catch (Throwable $e) {
+                $previous = is_array($latest) && ($latest['key'] ?? null) === $cacheKey ? $latest : [];
+                $cache = ['key' => $cacheKey, 'checked_at' => $now, 'as_of' => $previous['as_of'] ?? null,
+                    'available' => false, 'stale' => true, 'warnings' => ['day_night_calculation_failed'],
+                    'error' => $e->getMessage(), 'values' => $previous['values'] ?? array_fill_keys($keys, null)];
+            }
+            $tmp = $cacheFile . '.' . getmypid() . '.tmp';
+            if (@file_put_contents($tmp, json_encode($cache, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR)) !== false) {
+                @rename($tmp, $cacheFile);
+            }
+        }
+        flock($lock, LOCK_UN);
+    }
+    if ($lock) {
+        fclose($lock);
+    }
+}
+if (!is_array($cache) || ($cache['key'] ?? null) !== $cacheKey) {
+    $cache = ['available' => false, 'stale' => true, 'as_of' => null, 'warnings' => ['day_night_refresh_pending'],
+        'values' => array_fill_keys($keys, null)];
+}
+$cache['stale'] = ($cache['stale'] ?? false) || !$state['ok'] || $now - ($cache['checked_at'] ?? 0) >= 10;
+if (is_array($state['values'] ?? null)) {
+    $state['values'] = array_replace($state['values'], $cache['values']);
+}
+$state['day_night'] = array_diff_key($cache, array_flip(['key', 'values']));
+unset($state['day_night_snapshot_key']);
 $state['server_time'] = (int) round(microtime(true) * 1000);
 unset($state['demand']['live_row']);
 
 // Bez metadanych rejestrów: /api.php?values
 if (isset($_GET['values'])) {
     $output(['ok' => $state['ok'], 'updated_at' => $state['updated_at'], 'interval' => $state['interval'],
-        'read_ms' => $state['read_ms'], 'error' => $state['error'], 'meter' => $state['meter'], 'values' => $state['values']]);
+        'read_ms' => $state['read_ms'], 'error' => $state['error'], 'meter' => $state['meter'], 'values' => $state['values'], 'day_night' => $state['day_night']]);
 }
 
 try {

@@ -8,6 +8,7 @@ require __DIR__ . '/../src/ModbusTcpClient.php';
 require __DIR__ . '/../src/Demand.php';
 require __DIR__ . '/../src/Notifier.php';
 require __DIR__ . '/../src/Diagnostics.php';
+require __DIR__ . '/../src/Discovery.php';
 
 $config = require __DIR__ . '/../src/config.php';
 
@@ -57,6 +58,60 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             return $meter && $meter['host'] === $host && (int) $meter['port'] === $port;
         };
         try {
+            if ($action === 'discover') {
+                session_write_close();
+                try {
+                    if (!is_string($body['cidr'] ?? null)) {
+                        throw new InvalidArgumentException('Wymagana sieć CIDR');
+                    }
+                    $offset = array_key_exists('offset', $body) ? $body['offset'] : 0;
+                    if (!is_int($offset)) {
+                        throw new InvalidArgumentException('Nieprawidłowy offset skanowania');
+                    }
+                    $range = Discovery::hosts($body['cidr'], $offset);
+                } catch (InvalidArgumentException $e) {
+                    respond(['ok' => false, 'error' => $e->getMessage()], 400);
+                }
+                $lock = @fopen(dirname($config['state_file']) . '/discovery.lock', 'c');
+                if (!$lock) {
+                    respond(['ok' => false, 'error' => 'Nie można otworzyć blokady skanowania'], 503);
+                }
+                if (!flock($lock, LOCK_EX | LOCK_NB)) {
+                    fclose($lock);
+                    respond(['ok' => false, 'error' => 'Skanowanie już trwa'], 409);
+                }
+                try {
+                    $deadline = microtime(true) + 10.0;
+                    $state = json_decode((string) @file_get_contents($config['state_file']), true);
+                    if (!is_array($state) || !array_key_exists('meter', $state)
+                        || ($state['meter'] !== null && (!is_array($state['meter']) || !is_string($state['meter']['host'] ?? null) || $state['meter']['host'] === ''))) {
+                        throw new RuntimeException('Nie można ustalić aktywnego urządzenia pollera');
+                    }
+                    $connection = Settings::connection(Settings::load(), $config);
+                    $endpoints = ['configured' => $connection['host']];
+                    if ($state['meter'] !== null) {
+                        $endpoints['poller'] = $state['meter']['host'];
+                    }
+                    $protected = [];
+                    foreach ($endpoints as $label => $host) {
+                        foreach (Discovery::resolve($host, min($deadline, microtime(true) + 2.0)) as $ip) {
+                            $protected[$ip][] = $label;
+                        }
+                    }
+                    $result = Discovery::scan($range['hosts'], $protected, $deadline);
+                    $nextOffset = $offset + $result['attempted'];
+                    unset($result['attempted']);
+                    $result['offset'] = $offset;
+                    $result['next_offset'] = $nextOffset < $range['total'] ? $nextOffset : null;
+                    $result = ['ok' => true, 'cidr' => $range['cidr'], 'hosts' => count($range['hosts'])] + $result;
+                } catch (Throwable $e) {
+                    respond(['ok' => false, 'error' => $e->getMessage()], 503);
+                } finally {
+                    flock($lock, LOCK_UN);
+                    fclose($lock);
+                }
+                respond($result);
+            }
             if ($action === 'save') {
                 // Ochrona przed przypadkowym nadpisaniem wszystkiego domyślnymi (np. pusty lub ucięty zapis).
                 if (!is_array($body['settings'] ?? null) || !isset($body['settings']['screens'], $body['settings']['thresholds'], $body['settings']['colors'])) {

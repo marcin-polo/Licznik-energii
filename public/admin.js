@@ -490,11 +490,19 @@ async function loadEvents() {
 
 // ---------- połączenie z licznikiem ----------
 
+let discovery = { cidr: null, result: null, error: '', busy: false, stop: false, progress: 0, total: 0, status: '' };
+
 function renderConnection() {
   const c = S.connection ||= {};
   const env = BOOT.envConnection;
   const type = c.type || env.type;
   const m = BOOT.meters[type];
+  if (discovery.cidr === null) {
+    const host = c.host || env.host || '';
+    const parts = host.split('.');
+    discovery.cidr = parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && +p <= 255)
+      ? `${parts.slice(0, 3).map(Number).join('.')}.0/24` : '';
+  }
   $('connection').innerHTML = `
     <h2>Licznik i połączenie Modbus TCP</h2>
     <div class="fields" id="conn-fields">
@@ -515,8 +523,95 @@ function renderConnection() {
     <div class="wrap"><table id="meter-test"></table></div>
     <p class="hint">Puste pole = wartość z pliku <code>.env</code>. Przy RS485 (Eastron, ABB, Carlo Gavazzi, ORNO, DDS238…) podaj adres bramki RS485→TCP
       i adres licznika na magistrali jako Unit ID. Po zmianie licznika raporty liczą jego energię osobno – stany różnych liczników nie są ze sobą porównywane.
-      Własny licznik: skopiuj plik z katalogu <code>meters/</code> i zmień adresy rejestrów.</p>`;
+      Własny licznik: skopiuj plik z katalogu <code>meters/</code> i zmień adresy rejestrów.</p>
+    <div class="card">
+      <h2>Wyszukiwanie w sieci</h2>
+      <p class="hint">Skanuje wyłącznie port TCP 502 w prywatnej sieci IPv4 (/20–/30). Skanuj tylko sieci, do których masz upoważnienie. Dostępne sieci zależą od konfiguracji sieci Dockera; prywatna sieć kontenera może nie obejmować sieci licznika.</p>
+      <div class="fields"><label class="field">Prywatna sieć IPv4 CIDR<input id="discover-cidr" type="text" value="${esc(discovery.cidr)}" placeholder="192.168.1.0/24" ${discovery.busy ? 'disabled' : ''}></label>
+        <button id="discover-btn" ${discovery.busy ? 'disabled' : ''}>Szukaj (TCP 502)</button>
+        <button id="discover-stop" ${!discovery.busy || discovery.stop ? 'disabled' : ''}>Stop</button></div>
+      <p class="hint">Otwarty port TCP nie identyfikuje licznika ani nie potwierdza Modbus. Brak odpowiedzi nie oznacza braku urządzenia (np. zapora). Po wybraniu adresu użyj „Testuj (odczyt wszystkich wartości)” i sprawdź pełną mapę przed zapisaniem. Wybór niczego automatycznie nie testuje ani nie zapisuje.</p>
+      ${discovery.total ? `<label class="field">Postęp: ${discovery.progress} / ${discovery.total} adresów<progress value="${discovery.progress}" max="${discovery.total}" style="width:min(100%, 400px)"></progress></label>` : ''}
+      <p id="discover-status" class="${discovery.error ? 'error' : 'hint'}" aria-live="polite">${esc(discovery.error || discovery.status)}</p>
+      ${discovery.result ? `<div><b>Wyniki dla ${esc(discovery.result.cidr)}</b>${discovery.result.incomplete ? ' <span class="warn">Skanowanie niekompletne.</span>' : ''}
+        ${discovery.result.candidates.length ? discovery.result.candidates.map((candidate, i) => `<div>${esc(candidate.host)}:${esc(candidate.port)} <button data-discover-choose="${i}">Wybierz host</button></div>`).join('') : discovery.busy || discovery.result.incomplete || discovery.result.timeouts.length || discovery.result.errors.length ? '<p class="hint">Dotąd nie znaleziono otwartych portów; wynik nie jest rozstrzygający.</p>' : '<p class="hint">Nie znaleziono otwartych portów.</p>'}
+        ${discovery.result.skipped.length ? `<p class="hint">Pominięto skonfigurowane lub aktualnie odczytywane urządzenia, aby nie zakłócać ich połączenia: ${discovery.result.skipped.map((item) => esc(item.host)).join(', ')}. Możesz je sprawdzić przyciskiem „Testuj”.</p>` : ''}
+        ${discovery.result.timeouts.length ? `<p class="warn">Brak odpowiedzi w czasie: ${discovery.result.timeouts.map(esc).join(', ')}. Nie oznacza to braku urządzeń.</p>` : ''}
+        ${discovery.result.errors.length ? `<p class="error">Błędy skanowania: ${discovery.result.errors.map((item) => esc((item.host ? item.host + ': ' : '') + item.error)).join('; ')}</p>` : ''}</div>` : ''}
+    </div>`;
 }
+
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'discover-cidr') discovery.cidr = e.target.value;
+});
+
+document.addEventListener('click', async (e) => {
+  const choose = e.target.closest('button[data-discover-choose]');
+  if (choose) {
+    const candidate = discovery.result?.candidates[+choose.dataset.discoverChoose];
+    if (!candidate) return;
+    S.connection.host = candidate.host;
+    S.connection.port = 502;
+    renderConnection();
+    changed();
+    return;
+  }
+  if (e.target.id === 'discover-stop' && discovery.busy) {
+    discovery.stop = true;
+    discovery.status = 'Zatrzymywanie po bieżącej partii…';
+    renderConnection();
+    return;
+  }
+  if (e.target.id !== 'discover-btn' || discovery.busy) return;
+  const cidr = discovery.cidr.trim();
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(2[0-9]|30)$/.exec(cidr);
+  const octets = match && match.slice(1, 5).map(Number);
+  if (!octets || octets.some((n) => n > 255) || !(octets[0] === 10 || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) || (octets[0] === 192 && octets[1] === 168))) {
+    discovery.error = 'Podaj prywatny zakres IPv4 CIDR z maską /20–/30.';
+    renderConnection();
+    return;
+  }
+  discovery.busy = true;
+  discovery.stop = false;
+  discovery.error = '';
+  discovery.status = 'Skanowanie…';
+  discovery.result = null;
+  discovery.progress = 0;
+  discovery.total = 2 ** (32 - Number(match[5])) - 2;
+  renderConnection();
+  try {
+    let offset = 0;
+    const hosts = discovery.total;
+    let incomplete = false;
+    do {
+      const result = await post('discover', { cidr, offset });
+      if (result.ok === false) throw new Error(result.error || 'Błąd serwera');
+      if (typeof result.cidr !== 'string' || !result.cidr || !Number.isInteger(result.hosts) || result.hosts < 1 || result.hosts > hosts || result.offset !== offset ||
+          typeof result.incomplete !== 'boolean' || !Array.isArray(result.candidates) || !Array.isArray(result.skipped) ||
+          !Array.isArray(result.timeouts) || !Array.isArray(result.errors) ||
+          result.candidates.some((c) => !c || typeof c.host !== 'string' || c.port !== 502) ||
+          result.skipped.some((s) => !s || typeof s.host !== 'string') ||
+          result.timeouts.some((t) => typeof t !== 'string') ||
+          result.errors.some((e) => !e || (e.host !== null && typeof e.host !== 'string') || typeof e.error !== 'string') ||
+          (result.next_offset !== null && (!Number.isInteger(result.next_offset) || result.next_offset <= offset || result.next_offset >= hosts)) ||
+          (discovery.result && result.cidr !== discovery.result.cidr)) throw new Error('Nieprawidłowa odpowiedź serwera');
+      if (!discovery.result) discovery.result = { cidr: result.cidr, hosts, candidates: [], skipped: [], timeouts: [], errors: [], incomplete: true };
+      for (const key of ['candidates', 'skipped', 'timeouts', 'errors']) discovery.result[key].push(...result[key]);
+      discovery.progress = result.next_offset === null ? hosts : result.next_offset;
+      incomplete ||= result.incomplete;
+      discovery.result.incomplete = incomplete || result.next_offset !== null;
+      offset = result.next_offset;
+      renderConnection();
+    } while (offset !== null && !discovery.stop);
+    discovery.status = discovery.stop && offset !== null ? 'Skanowanie zatrzymane. Wyniki częściowe.' : 'Skanowanie zakończone.';
+  } catch (err) {
+    discovery.error = 'Błąd wyszukiwania: ' + err.message;
+    if (discovery.result) discovery.result.incomplete = true;
+  } finally {
+    discovery.busy = false;
+    renderConnection();
+  }
+});
 
 document.addEventListener('click', async (e) => {
   if (e.target.id !== 'meter-test-btn') return;
@@ -636,7 +731,7 @@ async function post(action, body) {
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({ error: 'Nieprawidłowa odpowiedź serwera' }));
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok || data.error) throw new Error(data.error || res.statusText);
   return data;
 }
 

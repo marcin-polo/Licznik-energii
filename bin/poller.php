@@ -197,6 +197,7 @@ while (true) {
     $reloadSettings();
     try {
         $store->snapshotDayNight($settings['day_night'], (int) $start);
+        $state['day_night_snapshot_key'] = hash('sha256', date('Y-m-d', (int) $start) . json_encode($settings['day_night']));
     } catch (Throwable $e) {
         $log('Błąd zapisu prognozy dzień/noc: ' . $e->getMessage());
     }

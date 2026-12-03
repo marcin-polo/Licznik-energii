@@ -53,6 +53,11 @@ final class Demand
             'energy_export_today' => $energy('Oddane dziś'),
             'energy_import_month' => $energy('Pobrane w miesiącu'),
             'energy_export_month' => $energy('Oddane w miesiącu'),
+            'morning_actual_kwh' => ['label' => 'Noc rano – zużycie', 'unit' => 'kWh', 'group' => 'Dzień / noc', 'phase' => null, 'precision' => 4],
+            'day_actual_kwh' => ['label' => 'Dzień – zużycie', 'unit' => 'kWh', 'group' => 'Dzień / noc', 'phase' => null, 'precision' => 4],
+            'evening_forecast_kwh' => ['label' => 'Noc wieczorem – prognoza', 'unit' => 'kWh', 'group' => 'Dzień / noc', 'phase' => null, 'precision' => 4],
+            'evening_actual_kwh' => ['label' => 'Noc wieczorem – zużycie', 'unit' => 'kWh', 'group' => 'Dzień / noc', 'phase' => null, 'precision' => 4],
+            'deviation_percent' => ['label' => 'Dzień / noc – odchylenie od prognozy', 'unit' => '%', 'group' => 'Dzień / noc', 'phase' => null, 'precision' => 2],
         ];
     }
 

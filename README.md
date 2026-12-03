@@ -146,6 +146,12 @@ Panel → „Odczyt”: interwał 0,1 s – 1 min, działa w ciągu kilku sekund
 puste = `POLL_INTERVAL` z `.env`). Odczyt i zapis danych działa w tle w kontenerze `poller` – niezależnie od otwartej strony.
 Panel pokazuje czas jednego odczytu; ORNO przez bramkę RS485 potrzebuje ok. 0,6–0,7 s, więc szybciej się nie da.
 
+W tej samej zakładce można wyszukać kandydatów w podanej prywatnej sieci IPv4 (`/20`–`/30`). Skan sprawdza
+wyłącznie port TCP 502, bez odczytu rejestrów i bez zmiany ustawień. Otwarty port nie potwierdza modelu ani
+obsługi Modbus; wybierz adres, użyj „Testuj” i sprawdź wartości przed zapisaniem. Aktualnie skonfigurowany
+licznik i urządzenie pollera są pomijane, by nie blokować ich istniejącego połączenia. Skanuj tylko sieci,
+do których masz uprawnienie; wyniki zależą od dostępu sieciowego kontenera.
+
 ## Diagnostyka
 
 Panel → „Diagnostyka”: odczyt dowolnych rejestrów (FC03/04) z dekodowaniem int16/32, float32 (ABCD/CDAB), float64.
