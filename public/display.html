@@ -24,11 +24,13 @@
   .bar { height: 1.1vmin; min-height: 5px; background: #1f1f1f; border-radius: 99px; overflow: hidden; flex-shrink: 0; }
   .bar i { display: block; height: 100%; width: 0; border-radius: 99px; transition: width .4s, background-color .3s; }
   canvas { flex: 1; min-height: 0; width: 100%; display: block; margin-top: 1vmin; }
+  .gauge { flex: 1; min-height: 0; width: 100%; }
+  .gauge text { font-family: system-ui, sans-serif; font-variant-numeric: tabular-nums; }
   .missing { color: #6b6b6b; font-size: 16px; }
   footer { display: flex; justify-content: space-between; gap: 12px; padding: 6px 14px; color: #6b6b6b; font-size: clamp(12px, 1.8vmin, 20px); }
   .dot { display: inline-block; width: .7em; height: .7em; border-radius: 50%; background: #555; margin-right: .4em; }
   .dot.ok { background: #22c55e; } .dot.err { background: #ef4444; }
-  body.stale .value:not(.clock), body.stale .bar, body.stale canvas { opacity: .3; }
+  body.stale .value:not(.clock), body.stale .bar, body.stale canvas, body.stale .gauge { opacity: .3; }
   body.stale #status { color: #ef4444; }
   #msg { display: none; position: fixed; inset: 0; align-items: center; justify-content: center; text-align: center; padding: 24px; color: #aaa; font-size: 20px; background: #000; }
   #msg a { color: #fff; }
@@ -75,7 +77,7 @@ async function build(state, screen) {
   rows = [...$('screen').children].map((rowEl, r) => [...rowEl.children].map((el, i) => {
     const def = screen.rows[r].cells[i];
     return { def, el, value: el.querySelector('.value'), num: el.querySelector('.num'), unit: el.querySelector('.unit'),
-      bar: el.querySelector('.bar'), fill: el.querySelector('.bar i'), canvas: el.querySelector('canvas'), len: -1 };
+      bar: el.querySelector('.bar'), fill: el.querySelector('.bar i'), canvas: el.querySelector('canvas'), gauge: el.querySelector('.gauge'), len: -1 };
   }));
 
   const windows = screen.rows.flatMap((r) => r.cells).filter((c) => c.type === 'chart').map((c) => c.window);
@@ -94,6 +96,7 @@ function cellHtml(c, regs) {
   }
   const reg = regs[c.key];
   if (!reg) return `<div class="valbox missing">Licznik nie ma wartości „${esc(c.key)}”</div>`;
+  if (c.type === 'gauge') return `<div class="head"><span class="label">${esc(c.label || reg.label)}</span></div><svg class="gauge" viewBox="0 0 200 125" role="img" aria-label="${esc(c.label || reg.label)}"></svg>`;
   return `<div class="head"><span class="label">${esc(c.label || reg.label)}</span></div>
     <div class="valbox"><div class="value"><span class="num">–</span><span class="unit"></span></div></div>
     ${c.bar === false ? '' : '<div class="bar"><i></i></div>'}`;
@@ -129,6 +132,7 @@ function render(state, fresh) {
     }
     if (c.def.type === 'clock') { refit = updateClock(c) || refit; continue; }
     const reg = state.registers[c.def.key];
+    if (c.def.type === 'gauge') { if (reg && c.gauge) drawGauge(c, state, reg); continue; }
     if (!reg || !c.value) continue;
 
     const raw = state.values?.[c.def.key] ?? null;
@@ -156,6 +160,48 @@ function render(state, fresh) {
     if (len !== c.len) { c.len = len; refit = true; }
   }
   if (refit) fitAll();
+}
+
+function drawGauge(c, state, reg) {
+  const { min, max, key, kw } = c.def;
+  const t = state.settings?.thresholds?.[key] || {};
+  const raw = state.values?.[key];
+  const point = (v, radius = 78) => {
+    const a = Math.PI * Math.max(0, Math.min(1, (v - min) / (max - min)));
+    return [100 - radius * Math.cos(a), 100 - radius * Math.sin(a)];
+  };
+  const breaks = [min, max, t.alarm_low, t.warning_low, t.warning, t.alarm, ...(t.export ? [0] : [])]
+    .filter((v) => Number.isFinite(v) && v >= min && v <= max).sort((a, b) => a - b)
+    .filter((v, i, a) => i === 0 || v !== a[i - 1]);
+  const arcs = breaks.slice(1).map((end, i) => {
+    const start = breaks[i], p1 = point(start), p2 = point(end);
+    const level = MeterUI.level((start + end) / 2, t);
+    const color = level === 'normal' ? '#22c55e' : (MeterUI.color(level, state.settings, key) || '#fff');
+    return `<path d="M ${p1[0]} ${p1[1]} A 78 78 0 0 1 ${p2[0]} ${p2[1]}" fill="none" stroke="${esc(color)}" stroke-width="9"/>`;
+  }).join('');
+  const s = reg.unit === 'W'
+    ? { value: raw == null ? raw : raw / 1000, unit: 'kW', precision: Math.abs(raw) > 100000 ? 0 : 1 }
+    : MeterUI.scaled(raw, reg, kw);
+  const scaleKw = reg.unit === 'W' || (kw && ['var', 'VA'].includes(reg.unit));
+  const divisor = scaleKw ? 1000 : 1;
+  const scaleUnit = (scaleKw ? 'k' : '') + reg.unit;
+  const step = niceStep((max - min) / divisor / 5);
+  const decimals = Math.min(6, Math.max(0, -Math.floor(Math.log10(step))) + (Number.isInteger(step / (10 ** Math.floor(Math.log10(step)))) ? 0 : 1));
+  const first = Math.ceil(min / divisor / step - 1e-10);
+  const last = Math.floor(max / divisor / step + 1e-10);
+  let ticks = '';
+  for (let i = first; i <= last && i < first + 10; i++) {
+    const value = i * step * divisor, outer = point(value, 72), inner = point(value, 67), text = point(value, 58);
+    ticks += `<line x1="${outer[0]}" y1="${outer[1]}" x2="${inner[0]}" y2="${inner[1]}" stroke="#aaa" stroke-width="1"/>
+      <text x="${text[0]}" y="${text[1]}" text-anchor="middle" dominant-baseline="middle" fill="#ddd" font-size="6">${esc(MeterUI.format(i * step || 0, decimals))}</text>`;
+  }
+  const color = MeterUI.color(levelOf(key, raw, t), state.settings, key) || '#fff';
+  const needle = Number.isFinite(raw) ? (() => {
+    const p = point(raw);
+    return `<line x1="100" y1="100" x2="${p[0]}" y2="${p[1]}" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/><circle cx="100" cy="100" r="4" fill="#fff"/>`;
+  })() : '';
+  c.gauge.innerHTML = `${arcs}${ticks}${needle}<text x="100" y="82" text-anchor="middle" fill="${esc(color)}" font-size="15" font-weight="700">${esc(MeterUI.format(s.value, s.precision) + ' ' + s.unit)}</text>
+    <text x="100" y="118" text-anchor="middle" fill="#aaa" font-size="7">${esc(scaleUnit)}</text>`;
 }
 
 function drawChart(c, state) {

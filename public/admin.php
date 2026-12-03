@@ -66,6 +66,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($type !== null && $type !== '' && !isset(Meter::available()[$type])) {
                     respond(['error' => "Nieznany typ licznika: $type"], 400);
                 }
+                try {
+                    $existingDayNight = Settings::load()['day_night'];
+                } catch (Throwable $e) {
+                    $existingDayNight = Settings::DEFAULT_DAY_NIGHT;
+                }
+                if (array_key_exists('day_night', $body['settings']) && !is_array($body['settings']['day_night'])) {
+                    respond(['error' => 'Nieprawidłowe ustawienia dnia i nocy'], 400);
+                }
+                $body['settings']['day_night'] = array_replace($existingDayNight, $body['settings']['day_night'] ?? []);
+                if ($dayNightError = Settings::dayNightError($body['settings']['day_night'])) {
+                    respond(['error' => $dayNightError], 400);
+                }
                 respond(['ok' => true, 'settings' => Settings::save((array) ($body['settings'] ?? []))]);
             }
             if ($action === 'test_meter') {
@@ -157,7 +169,7 @@ $h = fn (string $s) => htmlspecialchars($s, ENT_QUOTES);
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
   .banner { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; }
   input, select, button { font: inherit; color: var(--text); }
-  input[type=text], input[type=number], input[type=password], select {
+  input[type=text], input[type=number], input[type=password], input[type=time], select {
     background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0;
   }
   input[type=number] { width: 90px; }
@@ -170,7 +182,7 @@ $h = fn (string $s) => htmlspecialchars($s, ENT_QUOTES);
   button.icon { padding: 2px 8px; }
   button:disabled { opacity: .45; cursor: default; }
   label { display: inline-flex; align-items: center; gap: 6px; }
-  .tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
   .tabs button { border: none; background: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 14px; color: var(--muted); }
   .tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
   .layout { display: grid; grid-template-columns: 220px 1fr; gap: 16px; align-items: start; }
@@ -301,6 +313,7 @@ $h = fn (string $s) => htmlspecialchars($s, ENT_QUOTES);
   <nav class="tabs">
     <button data-tab="screens" class="active">Ekrany</button>
     <button data-tab="thresholds">Progi i kolory</button>
+    <button data-tab="day-night">Dzień i noc</button>
     <button data-tab="notifications">Powiadomienia</button>
     <button data-tab="reading">Odczyt</button>
     <button data-tab="diagnostics">Diagnostyka</button>
@@ -326,6 +339,10 @@ $h = fn (string $s) => htmlspecialchars($s, ENT_QUOTES);
         „Oddawanie” koloruje wartości ujemne (np. moc oddawana do sieci). Kolumna „Teraz” pokazuje bieżącą wartość w kolorze wynikającym z ustawień.</p>
       <div class="wrap"><table id="thresholds"></table></div>
     </div>
+  </section>
+
+  <section data-panel="day-night" hidden>
+    <div class="card" id="day-night"></div>
   </section>
 
   <section data-panel="notifications" hidden>

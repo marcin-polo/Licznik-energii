@@ -70,7 +70,10 @@ Domyślne hasło: **admin** (panel przypomina o zmianie). Hasło jest zapisywane
 
 - **Ekrany** – dowolna liczba ekranów pod adresem `/d/<nazwa>`. Każdy ekran to do 6 wierszy
   (wysokość = waga względna), w każdym do 6 kolumn (szerokość = waga). Komórka: wartość, wykres
-  (wiele serii, zakres 1 min – 1 h) lub zegar. Otwarte ekrany przebudowują się same po zapisaniu.
+  (wiele serii, zakres 1 min – 1 h), wskaźnik ze wskazówką lub zegar. Wskaźnik ma ustawiany zakres
+  w jednostkach licznika, a kolory stref wynikają z progów i kolorów danej wartości. Wskazówka zatrzymuje
+  się na końcu skali, gdy wartość wykracza poza zakres; liczba pokazuje rzeczywisty odczyt.
+  Otwarte ekrany przebudowują się same po zapisaniu.
 - **Progi i kolory** – kolory poziomów (norma, oddawanie, ostrzeżenie, alarm) i progi dla każdej wartości.
 
 Ustawienia są w `config/settings.json` (brak pliku = ustawienia domyślne).
@@ -82,6 +85,14 @@ Co 15 min (`DEMAND_MINUTES`) poller zapisuje do `data/energy.sqlite` średnią/m
 i stany liczników energii. Raport: dzień (okresy 15-min), miesiąc (dni), rok (miesiące) – pobrana, oddana,
 bilans, szczyt mocy 15-min; eksport CSV (średniki, polskie przecinki – otwiera się w Excelu).
 Energia liczona z różnicy stanów liczników, więc przerwa w odczytach nie gubi energii (trafia do pierwszego okresu po przerwie).
+
+W raporcie dnia znajduje się porównanie średniego godzinowego zużycia dziennego z nocnym.
+Godziny dnia, prognozowane zużycie wieczorem w kWh i dowolne progi odchylenia z kolorami ustawia się
+w panelu „Dzień i noc”. Średnia nocy to (energia od północy do początku dnia + prognoza wieczoru)
+podzielona przez liczbę godzin nocy. Odchylenie to (średnia dnia / średnia nocy - 1) × 100%.
+Raport pokazuje także rzeczywiste zużycie wieczorne oddzielnie od prognozy. Ustawienia prognozy są
+zapamiętywane dla bieżącego dnia do końca okresu dziennego; wcześniejszych prognoz nie da się odtworzyć.
+Braki odczytów i przedziały przekraczające granice dnia lub nocy mogą uniemożliwić obliczenie wyniku.
 
 Wartości wyliczane (do ekranów, progów i powiadomień jak zwykłe wartości): `demand_current` (średnia bieżącego okresu),
 `demand_forecast` (prognoza na koniec okresu), `demand_previous`, `demand_peak_day`, `demand_peak_month`,

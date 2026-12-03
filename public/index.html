@@ -101,8 +101,6 @@ const history = new MeterHistory();
 const levelOf = MeterUI.levelTracker();
 let built = false, registers = {}, lastState = null;
 
-const fmt = (value, reg) => MeterUI.format(value, reg.precision);
-
 // Wyróżnienie tła wg progów z ustawień (poziom „normal” bez wyróżnienia).
 function highlight(el, key, value, display) {
   if (!el) return;
@@ -128,7 +126,7 @@ function build(state) {
   let html = '<thead><tr><th></th><th>L1</th><th>L2</th><th>L3</th><th>Σ / śr.</th></tr></thead><tbody>';
   for (const [group, keys] of Object.entries(rows)) {
     const unit = registers[Object.values(keys)[0]].unit;
-    html += `<tr><td>${group}${unit ? ` <small>${unit}</small>` : ''}</td>`
+    html += `<tr><td>${group}${unit && unit !== 'W' ? ` <small>${unit}</small>` : ''}</td>`
       + PHASES.map((p) => cell(keys[p], p === 'total' ? 'total' : '')).join('') + '</tr>';
   }
   $('phases').innerHTML = html + '</tbody>';
@@ -170,12 +168,15 @@ function render(state) {
 
   if (!state.values) return;
   for (const [key, value] of Object.entries(state.values)) {
-    const text = fmt(value, registers[key]);
+    const reg = registers[key];
+    if (!reg) continue;
+    const scaled = MeterUI.scaled(value, reg, false);
+    const text = MeterUI.format(scaled.value, scaled.precision);
     const td = $('v-' + key);
-    if (td) td.innerHTML = key in registers && registers[key].phase === null && registers[key].unit
-      ? `${text}<small>${registers[key].unit}</small>` : text;
+    if (td) td.innerHTML = (reg.phase === null && reg.unit) || reg.unit === 'W'
+      ? `${text}<small>${scaled.unit}</small>` : text;
     const hero = $('h-' + key);
-    if (hero) hero.textContent = text;
+    if (hero) { hero.textContent = text; hero.nextElementSibling.textContent = scaled.unit; }
     highlight(td, key, value, state.settings);
     highlight($('t-' + key), key, value, state.settings);
   }

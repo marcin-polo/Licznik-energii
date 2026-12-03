@@ -44,6 +44,10 @@ final class EnergyStore
             ts INTEGER NOT NULL, key TEXT, level TEXT, message TEXT, delivery TEXT
         )');
         $this->db->exec('CREATE INDEX IF NOT EXISTS events_ts ON events (ts)');
+        $this->db->exec('CREATE TABLE IF NOT EXISTS day_night_snapshots (
+            date TEXT PRIMARY KEY, settings TEXT NOT NULL, timezone TEXT NOT NULL,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, day_end INTEGER NOT NULL
+        )');
         // Migracja: identyfikator licznika (typ@host:port/unit) – po zmianie licznika stany energii nie są porównywalne.
         $columns = array_column($this->db->query('PRAGMA table_info(intervals)')->fetchAll(), 'name');
         if (!in_array('meter', $columns, true)) {
@@ -96,6 +100,32 @@ final class EnergyStore
         $stmt = $this->db->prepare('SELECT * FROM intervals WHERE ts >= ? AND ts < ? ORDER BY ts');
         $stmt->execute([$from, $to]);
         return $stmt->fetchAll();
+    }
+
+    /** Only the poller writes snapshots, and never creates one for a previous date. */
+    public function snapshotDayNight(array $settings, int $now): void
+    {
+        $date = date('Y-m-d', $now);
+        $end = (new DateTimeImmutable($date . ' ' . $settings['day_end']))->getTimestamp();
+        $stmt = $this->db->prepare('INSERT INTO day_night_snapshots (date, settings, timezone, created_at, updated_at, day_end)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date) DO UPDATE SET settings = excluded.settings, timezone = excluded.timezone,
+                updated_at = excluded.updated_at, day_end = excluded.day_end
+            WHERE day_night_snapshots.day_end > excluded.updated_at AND excluded.day_end > excluded.updated_at
+                AND (day_night_snapshots.settings <> excluded.settings OR day_night_snapshots.timezone <> excluded.timezone)');
+        $stmt->execute([$date, json_encode($settings, JSON_THROW_ON_ERROR), date_default_timezone_get(), $now, $now, $end]);
+    }
+
+    public function dayNightSnapshot(string $date): ?array
+    {
+        $stmt = $this->db->prepare('SELECT * FROM day_night_snapshots WHERE date = ?');
+        $stmt->execute([$date]);
+        $snapshot = $stmt->fetch();
+        if (!$snapshot) {
+            return null;
+        }
+        $snapshot['settings'] = json_decode($snapshot['settings'], true, 512, JSON_THROW_ON_ERROR);
+        return $snapshot;
     }
 
     /** Stany liczników danego licznika na chwilę $ts (koniec ostatniego okresu przed $ts). */

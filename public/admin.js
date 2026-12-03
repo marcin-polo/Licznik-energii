@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const esc = MeterUI.escape;
 const REG = BOOT.registers;
 const LEVEL_NAMES = { normal: 'W normie', export: 'Oddawanie', warning: 'Ostrzeżenie', alarm: 'Alarm' };
-const TYPE_NAMES = { value: 'Wartość', chart: 'Wykres', clock: 'Zegar' };
+const TYPE_NAMES = { value: 'Wartość', gauge: 'Wskaźnik', chart: 'Wykres', clock: 'Zegar' };
 const WINDOWS = [[60, '1 min'], [300, '5 min'], [900, '15 min'], [1800, '30 min'], [3600, '1 h']].filter(([s]) => s <= BOOT.maxWindow);
 const MAX_ROWS = 6, MAX_CELLS = 6;
 
@@ -112,14 +112,18 @@ function rowHtml(row, r, p, count) {
 
 function cellHtml(c, r, i, p, count) {
   let body = '';
-  if (c.type === 'value') {
+  if (c.type === 'value' || c.type === 'gauge') {
     body = `
       <label class="field">Wartość<select data-path="${p}|key">${keyOptions(c.key)}</select></label>
       <label class="field">Podpis (puste = domyślny)<input type="text" data-path="${p}|label" value="${esc(c.label)}" maxlength="60" placeholder="${esc(REG[c.key]?.label || '')}"></label>
       <div style="display:flex;gap:14px;flex-wrap:wrap">
         <label><input type="checkbox" data-path="${p}|kw" ${c.kw ? 'checked' : ''}> kW / kvar / kVA</label>
-        <label><input type="checkbox" data-path="${p}|bar" ${c.bar !== false ? 'checked' : ''}> pasek do progu</label>
-      </div>`;
+        ${c.type === 'value' ? `<label><input type="checkbox" data-path="${p}|bar" ${c.bar !== false ? 'checked' : ''}> pasek do progu</label>` : ''}
+      </div>
+      ${c.type === 'gauge' ? `<div style="display:flex;gap:10px;flex-wrap:wrap">
+        <label class="field">Minimum skali [${esc(REG[c.key]?.unit || '')}]<input type="number" step="any" data-kind="num" data-path="${p}|min" value="${esc(c.min ?? '')}"></label>
+        <label class="field">Maksimum skali [${esc(REG[c.key]?.unit || '')}]<input type="number" step="any" data-kind="num" data-path="${p}|max" value="${esc(c.max ?? '')}"></label>
+      </div><span class="hint">Zakres w jednostkach licznika. Kolory stref ustaw w „Progi i kolory”.</span>` : ''}`;
   } else if (c.type === 'chart') {
     const groups = {};
     for (const [k, reg] of Object.entries(REG)) (groups[reg.group] ??= []).push(k);
@@ -155,9 +159,9 @@ function renderPreview() {
   if (!s || !el) return;
   el.innerHTML = s.rows.map((row) => `<div class="prow" style="flex:${row.height || 1}">${row.cells.map((c) => {
     let text = '';
-    if (c.type === 'value') {
+    if (c.type === 'value' || c.type === 'gauge') {
       const v = REG[c.key] && live?.values ? MeterUI.scaled(live.values[c.key], REG[c.key], c.kw) : null;
-      text = `<b>${esc(c.label || regLabel(c.key))}</b>${v ? esc(MeterUI.format(v.value, v.precision) + ' ' + v.unit) : '–'}`;
+      text = `<b>${esc(c.label || regLabel(c.key))}${c.type === 'gauge' ? ' (wskaźnik)' : ''}</b>${v ? esc(MeterUI.format(v.value, v.precision) + ' ' + v.unit) : '–'}`;
     }
     else if (c.type === 'chart') text = `<b>${esc(c.label || 'Wykres')}</b>📈 ${c.keys.length} seri${c.keys.length === 1 ? 'a' : 'e'}`;
     else text = `<b>${esc(c.label)}</b>🕒`;
@@ -167,6 +171,12 @@ function renderPreview() {
 
 function newCell(type, prev) {
   const key = prev?.key || prev?.keys?.[0] || 'power_active_total';
+  if (type === 'gauge') {
+    const t = S.thresholds[key] || {};
+    const min = t.alarm_low != null ? Math.floor(t.alarm_low * (t.alarm_low < 0 ? 1.1 : 0.9)) : 0;
+    const max = t.alarm != null ? Math.ceil(t.alarm * (t.alarm < 0 ? 0.9 : 1.1)) : 10000;
+    return { type, width: prev?.width ?? 1, label: '', key, kw: !!prev?.kw, min: max > min ? min : 0, max: max > min ? max : 10000 };
+  }
   if (type === 'chart') return { type, width: prev?.width ?? 1, label: '', keys: [key], window: 300, kw: !!prev?.kw };
   if (type === 'clock') return { type, width: prev?.width ?? 1, label: '' };
   return { type: 'value', width: prev?.width ?? 1, label: '', key, kw: !!prev?.kw, bar: true };
@@ -317,6 +327,36 @@ function renderThresholds() {
   }
   $('thresholds').innerHTML = html + '</tbody>';
 }
+
+// ---------- porównanie dnia i nocy ----------
+
+function renderDayNight() {
+  const d = S.day_night;
+  $('day-night').innerHTML = `<h2>Porównanie dnia i nocy</h2>
+    <p class="hint">Dzień trwa od początku (włącznie) do końca (bez tej godziny); pozostały czas to noc. Początek musi być wcześniejszy od końca.</p>
+    <div class="fields">
+      <label class="field">Początek dnia<input type="time" data-path="day_night|day_start" value="${esc(d.day_start)}"></label>
+      <label class="field">Koniec dnia<input type="time" data-path="day_night|day_end" value="${esc(d.day_end)}"></label>
+      <label class="field">Prognoza wieczorna [kWh]<input type="number" min="0" step="any" data-kind="num" data-path="day_night|evening_forecast_kwh" value="${d.evening_forecast_kwh ?? ''}"></label>
+    </div>
+    <p class="hint">Prognoza wieczorna to nieujemna ilość energii w kWh uwzględniana w porównaniu; 0 oznacza brak dodatkowej prognozy. Progi są bezwzględnymi granicami procentowymi, nie przyrostami: obowiązuje kolor najwyższego progu nie większego od wyniku. Poniżej pierwszego progu brak koloru progu.</p>
+    <div class="wrap"><table><thead><tr><th>Od [%]</th><th>Kolor</th><th></th></tr></thead><tbody>
+      ${d.thresholds.map((t, i) => `<tr><td><input type="number" min="0" step="any" data-kind="num" data-path="day_night|thresholds|${i}|percent" value="${t.percent ?? ''}" aria-label="Próg procentowy ${i + 1}"></td>
+        <td><input type="color" data-path="day_night|thresholds|${i}|color" value="${esc(t.color)}" aria-label="Kolor progu ${i + 1}"></td>
+        <td><button data-day-night-remove="${i}" ${d.thresholds.length === 1 ? 'disabled' : ''}>Usuń</button></td></tr>`).join('')}
+    </tbody></table></div><p><button id="day-night-add">+ Próg</button></p>
+    <p class="hint">Progi muszą mieć różne wartości; po zapisaniu zostaną posortowane rosnąco. Wyniki porównania znajdują się w raporcie dziennym.</p>`;
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.id === 'day-night-add') {
+    S.day_night.thresholds.push({ percent: null, color: '#ffffff' });
+  } else if (e.target.dataset.dayNightRemove !== undefined) {
+    S.day_night.thresholds.splice(+e.target.dataset.dayNightRemove, 1);
+  } else return;
+  renderDayNight();
+  changed();
+});
 
 function renderLive() {
   if (!live?.values) return;
@@ -577,6 +617,18 @@ $('save').addEventListener('click', async () => {
   const msg = $('save-msg');
   $('save').disabled = true;
   try {
+    const d = S.day_night;
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.day_start) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.day_end) || d.day_start >= d.day_end) {
+      throw new Error('Dzień i noc: podaj poprawne godziny, początek wcześniejszy niż koniec.');
+    }
+    if (!Number.isFinite(d.evening_forecast_kwh) || d.evening_forecast_kwh < 0 || !d.thresholds.length || d.thresholds.some((t) => !Number.isFinite(t.percent) || t.percent < 0) || new Set(d.thresholds.map((t) => t.percent)).size !== d.thresholds.length) {
+      throw new Error('Dzień i noc: prognoza i różne progi muszą być nieujemnymi liczbami.');
+    }
+    for (const screen of Object.values(S.screens)) for (const row of screen.rows) for (const cell of row.cells) {
+      if (cell.type === 'gauge' && (!Number.isFinite(cell.min) || !Number.isFinite(cell.max) || cell.max <= cell.min || !Number.isFinite(cell.max - cell.min))) {
+        throw new Error(`Wskaźnik „${cell.label || regLabel(cell.key)}”: maksimum skali musi być większe od minimum.`);
+      }
+    }
     const data = await post('save', { settings: S });
     S = data.settings;
     savedJson = JSON.stringify(S);
@@ -624,6 +676,7 @@ function renderAll() {
   renderEditor();
   renderColors();
   renderThresholds();
+  renderDayNight();
   renderNotifications();
   renderConnection();
   renderReading();

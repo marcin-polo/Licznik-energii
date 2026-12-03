@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/Settings.php';
 require __DIR__ . '/../src/EnergyStore.php';
+require __DIR__ . '/../src/DayNight.php';
 
 $config = require __DIR__ . '/../src/config.php';
 
@@ -39,8 +40,14 @@ if (isset($_GET['history'])) {
 // Raport energii: /api.php?report=day|month|year&date=2026-11-19|2026-11|2026[&format=csv]
 if (isset($_GET['report'])) {
     try {
-        $live = $readState()['demand']['live_row'] ?? null;
-        $report = $store()->report((string) $_GET['report'], (string) ($_GET['date'] ?? ''), $live);
+        $state = $readState();
+        $live = $state['demand']['live_row'] ?? null;
+        $energy = $store();
+        $report = $energy->report((string) $_GET['report'], (string) ($_GET['date'] ?? ''), $live);
+        if ($report['kind'] === 'day') {
+            $liveAt = isset($state['updated_at']) ? (int) floor($state['updated_at'] / 1000) : null;
+            $report['day_night'] = DayNight::report($energy, date('Y-m-d', $report['from']), $live, $liveAt, time());
+        }
     } catch (Throwable $e) {
         $output(['error' => $e->getMessage()], 400);
     }

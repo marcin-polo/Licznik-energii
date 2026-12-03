@@ -53,6 +53,12 @@
   .events li { margin-bottom: 4px; } .events time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 8px; }
   .lvl-alarm { color: var(--peak); } .lvl-warning { color: #b45309; }
   .hint { color: var(--muted); font-size: 13px; }
+  .comparison-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .comparison-item { background: var(--soft); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+  .comparison-item .label { color: var(--muted); font-size: 12px; }
+  .comparison-item .value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .comparison-item .sub { color: var(--muted); font-size: 12px; }
+  .comparison-status { border-left: 4px solid var(--line); padding-left: 10px; margin: 12px 0 0; }
 </style>
 </head>
 <body>
@@ -75,6 +81,8 @@
   </div>
 
   <section class="tiles" id="tiles"></section>
+
+  <section class="card" id="day-night" hidden></section>
 
   <section class="card">
     <h2 id="chart-title"></h2>
@@ -147,12 +155,62 @@ async function load() {
     if (!res.ok) throw new Error(report.error || res.statusText);
   } catch (e) {
     $('tiles').innerHTML = `<div class="card">Błąd: ${esc(e.message)}</div>`;
+    $('day-night').hidden = true;
     return;
   }
   renderTiles();
+  renderDayNight();
   renderTable();
   drawChart();
   loadEvents();
+}
+
+function renderDayNight() {
+  const section = $('day-night');
+  section.hidden = kind !== 'day';
+  if (section.hidden) return;
+  const d = report.day_night;
+  const warningText = {
+    no_forecast_snapshot: 'Brak zapisanej prognozy dla tego dnia.',
+    stale_live_reading: 'Odczyt bieżący jest nieaktualny.',
+    snapshot_created_after_day_end: 'Prognoza została zapisana po końcu okresu dziennego.',
+    interval_crosses_boundary: 'Przedział pomiarowy przekracza granicę okresu.',
+    missing_interval_or_baseline: 'Brakuje przedziału pomiarowego lub odczytu początkowego.',
+    insufficient_baseline_coverage: 'Niewystarczające pokrycie odczytu początkowego.',
+    insufficient_coverage: 'Niewystarczające pokrycie pomiarów.',
+    counter_reset: 'Wykryto reset licznika energii.',
+    zero_night_average: 'Średnia nocna wynosi zero, więc odchylenie jest niedostępne.',
+    invalid_live_interval: 'Bieżący przedział pomiarowy jest nieprawidłowy.',
+    live_interval_conflicts_with_persisted: 'Bieżący przedział koliduje z zapisanym pomiarem.',
+    reduced_power_coverage: 'Część przedziałów ma niepełne pokrycie pomiarami mocy.',
+    meter_identity_unknown: 'Brak identyfikatora licznika dla części pomiarów.',
+    counter_boundary_times_estimated: 'Stany licznika przy granicach okresów są przybliżone.',
+  };
+  const warnings = Array.isArray(d?.warnings) ? d.warnings.map((w) => `<li>${esc(warningText[w] || `Nieznane ostrzeżenie: ${w}`)}</li>`).join('') : '';
+  if (!d || !d.available) {
+    section.innerHTML = `<h2>Porównanie dnia i nocy</h2><p class="hint">Porównanie niedostępne dla tego dnia.</p>${warnings ? `<ul class="hint">${warnings}</ul>` : ''}`;
+    return;
+  }
+  const number = (v, unit) => Number.isFinite(v) ? `${fmtNum(v)} ${unit}` : 'niedostępne';
+  const signed = (v, unit) => Number.isFinite(v) ? `${v > 0 ? '+' : ''}${fmtNum(v)} ${unit}` : 'niedostępne';
+  const settings = d.snapshot?.settings || {};
+  const difference = Number.isFinite(d.evening_forecast_kwh) && Number.isFinite(d.evening_actual_kwh) ? d.evening_actual_kwh - d.evening_forecast_kwh : null;
+  const thresholds = Array.isArray(settings.thresholds) ? settings.thresholds : [];
+  const threshold = Number.isFinite(d.deviation_percent) ? thresholds.reduce((best, t) =>
+    t && Number.isFinite(t.percent) && t.percent <= Math.abs(d.deviation_percent) && (!best || t.percent > best.percent) ? t : best, null) : null;
+  const color = typeof threshold?.color === 'string' && /^#[\da-f]{6}$/i.test(threshold.color) ? threshold.color : '';
+  section.innerHTML = `<h2>Porównanie dnia i nocy</h2>
+    <p class="hint">Okres dnia: ${esc(settings.day_start || 'niedostępne')} – ${esc(settings.day_end || 'niedostępne')}. Noc obejmuje poranek i wieczór tego dnia.</p>
+    <div class="comparison-grid">
+      <div class="comparison-item"><div class="label">Dzień</div><div class="value">${number(d.day_average_kw, 'kW')}</div><div class="sub">${number(d.day_actual_kwh, 'kWh')} / ${number(d.day_hours, 'h')} (dotychczas)</div></div>
+      <div class="comparison-item"><div class="label">Noc: średnia prognozowana</div><div class="value">${number(d.night_average_kw, 'kW')}</div><div class="sub">Czas nocy: ${number(d.night_hours, 'h')}</div></div>
+      <div class="comparison-item"><div class="label">Poranek: pomiar</div><div class="value">${number(d.morning_actual_kwh, 'kWh')}</div></div>
+      <div class="comparison-item"><div class="label">Wieczór: prognoza</div><div class="value">${number(d.evening_forecast_kwh, 'kWh')}</div></div>
+      <div class="comparison-item"><div class="label">Wieczór: pomiar</div><div class="value">${number(d.evening_actual_kwh, 'kWh')}</div><div class="sub">Pomiar minus prognoza: ${signed(difference, 'kWh')}</div></div>
+    </div>
+    <p class="comparison-status"${color ? ` style="border-color:${color}"` : ''}>Odchylenie średniej dnia od nocy: <strong>${signed(d.deviation_percent, '%')}</strong>${color ? ' <span class="hint">(kolor według zapisanych progów)</span>' : ''}</p>
+    <p class="hint">Średnia nocy i odchylenie uwzględniają prognozę wieczoru, a nie jego rzeczywisty pomiar. Wynik zależy od dostępności i jakości danych; porównanie wieczoru może obejmować niepełny pomiar.</p>
+    ${warnings ? `<ul class="hint">${warnings}</ul>` : ''}`;
 }
 
 function renderTiles() {

@@ -9,12 +9,16 @@ declare(strict_types=1);
 final class Settings
 {
     public const DEFAULT_PASSWORD = 'admin';
-    public const CELL_TYPES = ['value', 'chart', 'clock'];
+    public const CELL_TYPES = ['value', 'chart', 'clock', 'gauge'];
     public const LEVELS = ['normal', 'export', 'warning', 'alarm'];
     public const MAX_WINDOW = 3600;
     public const INTERVAL_MIN = 0.1;
     public const INTERVAL_MAX = 60.0;
     public const DEFAULT_COLORS = ['normal' => '#ffffff', 'export' => '#22c55e', 'warning' => '#facc15', 'alarm' => '#ef4444'];
+    public const DEFAULT_DAY_NIGHT = [
+        'day_start' => '07:00', 'day_end' => '22:00', 'evening_forecast_kwh' => 0.0,
+        'thresholds' => [['percent' => 0.0, 'color' => '#22c55e'], ['percent' => 50.0, 'color' => '#facc15'], ['percent' => 100.0, 'color' => '#ef4444']],
+    ];
 
     private static function dir(): string
     {
@@ -135,8 +139,49 @@ final class Settings
             'timeout' => ($v = $num($c['timeout'] ?? null, 0.2, 10)) === null ? null : round($v, 1),
         ];
 
-        return ['connection' => $connection, 'poll_interval' => $interval, 'colors' => $colors, 'thresholds' => $thresholds, 'screens' => $screens,
+        $dayNight = is_array($in['day_night'] ?? null) ? array_replace(self::DEFAULT_DAY_NIGHT, $in['day_night']) : self::DEFAULT_DAY_NIGHT;
+        if (self::dayNightError($dayNight) !== null) {
+            $dayNight = self::DEFAULT_DAY_NIGHT;
+        }
+        $dayNight['evening_forecast_kwh'] = (float) $dayNight['evening_forecast_kwh'];
+        $dayNight['thresholds'] = array_map(fn ($t) => ['percent' => (float) $t['percent'], 'color' => strtolower($t['color'])], $dayNight['thresholds']);
+        usort($dayNight['thresholds'], fn ($a, $b) => $a['percent'] <=> $b['percent']);
+        $dayNight = array_intersect_key($dayNight, self::DEFAULT_DAY_NIGHT);
+
+        return ['connection' => $connection, 'poll_interval' => $interval, 'colors' => $colors, 'thresholds' => $thresholds, 'screens' => $screens, 'day_night' => $dayNight,
             'notifications' => self::notifications((array) ($in['notifications'] ?? []))];
+    }
+
+    public static function dayNightError(array $d): ?string
+    {
+        foreach (['day_start', 'day_end'] as $field) {
+            if (!is_string($d[$field] ?? null) || !preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/D', $d[$field])) {
+                return 'Godziny dnia muszą mieć format HH:MM.';
+            }
+        }
+        if ($d['day_start'] >= $d['day_end']) {
+            return 'Początek dnia musi być wcześniejszy niż koniec dnia.';
+        }
+        $forecast = $d['evening_forecast_kwh'] ?? null;
+        if (!is_numeric($forecast) || !is_finite((float) $forecast) || (float) $forecast < 0) {
+            return 'Prognoza wieczorna musi być nieujemną liczbą kWh.';
+        }
+        if (!is_array($d['thresholds'] ?? null) || !array_is_list($d['thresholds']) || !$d['thresholds']) {
+            return 'Dodaj co najmniej jeden próg koloru.';
+        }
+        $seen = [];
+        foreach ($d['thresholds'] as $t) {
+            if (!is_array($t) || !is_numeric($t['percent'] ?? null) || !is_finite((float) $t['percent']) || (float) $t['percent'] < 0
+                || !is_string($t['color'] ?? null) || !preg_match('/^#[0-9a-fA-F]{6}$/D', $t['color'])) {
+                return 'Próg musi mieć nieujemną wartość procentową i kolor #RRGGBB.';
+            }
+            $value = (float) $t['percent'];
+            if (in_array($value, $seen, true)) {
+                return 'Wartości progów muszą być różne.';
+            }
+            $seen[] = $value;
+        }
+        return null;
     }
 
     /**
@@ -215,11 +260,22 @@ final class Settings
         }
         $out = ['type' => $type, 'width' => self::weight($c['width'] ?? 1), 'label' => self::text($c['label'] ?? '', 60)];
 
-        if ($type === 'value') {
+        if ($type === 'value' || $type === 'gauge') {
             if (!self::isKey($c['key'] ?? null)) {
                 return null;
             }
-            $out += ['key' => $c['key'], 'kw' => !empty($c['kw']), 'bar' => ($c['bar'] ?? true) !== false];
+            $out += ['key' => $c['key'], 'kw' => !empty($c['kw'])];
+            if ($type === 'gauge') {
+                $min = is_numeric($c['min'] ?? null) && is_finite((float) $c['min']) ? (float) $c['min'] : 0.0;
+                $max = is_numeric($c['max'] ?? null) && is_finite((float) $c['max']) ? (float) $c['max'] : 10000.0;
+                if ($max <= $min || !is_finite($max - $min)) {
+                    $min = 0.0;
+                    $max = 10000.0;
+                }
+                $out += ['min' => $min, 'max' => $max];
+            } else {
+                $out['bar'] = ($c['bar'] ?? true) !== false;
+            }
         } elseif ($type === 'chart') {
             $keys = array_values(array_filter((array) ($c['keys'] ?? []), [self::class, 'isKey']));
             if (!$keys) {

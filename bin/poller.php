@@ -51,6 +51,7 @@ $reloadSettings = function (bool $force = false) use (&$settings, &$settingsChec
 $reloadSettings(true);
 
 $store = new EnergyStore($config['db_file'], $config['demand_minutes'] * 60);
+$store->snapshotDayNight($settings['day_night'], time());
 
 $state = [
     'meter' => null,
@@ -162,6 +163,11 @@ while (true) {
     $state['demand'] = $demand->meta() + ['live_row' => $demand->liveRow()];
 
     $reloadSettings();
+    try {
+        $store->snapshotDayNight($settings['day_night'], (int) $start);
+    } catch (Throwable $e) {
+        $log('Błąd zapisu prognozy dzień/noc: ' . $e->getMessage());
+    }
     $applyInterval();
     $reconnectIfChanged();
     try {

@@ -30,6 +30,9 @@ const MeterUI = {
 
   // Przeliczenie W/var/VA na kW/kvar/kVA.
   scaled(value, reg, kw) {
+    if (reg.unit === 'W' && value !== null && value !== undefined && Math.abs(value) > 10000) {
+      return { value: value / 1000, unit: 'kW', precision: Math.abs(value) > 100000 ? 0 : 1 };
+    }
     if (kw && ['W', 'var', 'VA'].includes(reg.unit)) {
       return { value: value === null || value === undefined ? value : value / 1000, unit: 'k' + reg.unit, precision: 2 };
     }
