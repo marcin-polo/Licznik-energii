@@ -19,6 +19,34 @@ $output = function (array $data, int $code = 200): never {
 $readState = fn () => json_decode((string) @file_get_contents($config['state_file']), true);
 $store = fn () => new EnergyStore($config['db_file'], $config['demand_minutes'] * 60);
 
+// Historical statistics use an explicitly supplied current reference, not historical limits.
+if (isset($_GET['statistics'])) {
+    try {
+        $dates = [];
+        foreach (['from', 'to'] as $name) {
+            $value = $_GET[$name] ?? null;
+            if (!is_string($value) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value)) {
+                throw new InvalidArgumentException("Invalid $name date; expected YYYY-MM-DD");
+            }
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+            if (!$date || $date->format('Y-m-d') !== $value) {
+                throw new InvalidArgumentException("Invalid $name date; expected YYYY-MM-DD");
+            }
+            $dates[] = $date;
+        }
+        if ($dates[0] > $dates[1] || $dates[0]->diff($dates[1])->days >= 366) {
+            throw new InvalidArgumentException('Date range must be chronological and at most 366 days inclusive');
+        }
+        $max = $_GET['max_kw'] ?? null;
+        if (!is_string($max) || !is_numeric($max) || !is_finite((float) $max) || (float) $max <= 0) {
+            throw new InvalidArgumentException('max_kw must be a finite positive number');
+        }
+        $output($store()->statistics($dates[0], $dates[1], (float) $max, time()));
+    } catch (InvalidArgumentException $e) {
+        $output(['error' => $e->getMessage()], 400);
+    }
+}
+
 // Historia: /api.php?history&seconds=300&keys=a,b
 if (isset($_GET['history'])) {
     $history = json_decode((string) @file_get_contents(dirname($config['state_file']) . '/history.json'), true) ?: ['t' => [], 'v' => []];

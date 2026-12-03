@@ -48,11 +48,35 @@ final class EnergyStore
             date TEXT PRIMARY KEY, settings TEXT NOT NULL, timezone TEXT NOT NULL,
             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, day_end INTEGER NOT NULL
         )');
+        $this->db->exec('CREATE TABLE IF NOT EXISTS tariff_checkpoints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, meter TEXT NOT NULL,
+            t1 REAL, t2 REAL, tariff_source TEXT, day_tariff TEXT
+        )');
+        $this->db->exec('CREATE INDEX IF NOT EXISTS tariff_checkpoints_ts ON tariff_checkpoints (ts, id)');
         // Migracja: identyfikator licznika (typ@host:port/unit) – po zmianie licznika stany energii nie są porównywalne.
         $columns = array_column($this->db->query('PRAGMA table_info(intervals)')->fetchAll(), 'name');
         if (!in_array('meter', $columns, true)) {
             $this->db->exec('ALTER TABLE intervals ADD COLUMN meter TEXT');
         }
+    }
+
+    /** Persist raw readings, including missing values, so gaps are not silently bridged. */
+    public function checkpointTariffs(int $ts, string $meter, array $values, array $settings): void
+    {
+        $raw = [];
+        foreach (['energy_active_import_t1', 'energy_active_import_t2'] as $key) {
+            $v = $values[$key] ?? null;
+            $raw[] = is_numeric($v) && is_finite((float) $v) && (float) $v >= 0 ? (float) $v : null;
+        }
+        $this->db->prepare('INSERT INTO tariff_checkpoints (ts, meter, t1, t2, tariff_source, day_tariff) VALUES (?, ?, ?, ?, ?, ?)')
+            ->execute([$ts, $meter, $raw[0], $raw[1], $settings['tariff_source'] ?? null, $settings['day_tariff'] ?? null]);
+    }
+
+    public function tariffCheckpoints(int $from, int $to): array
+    {
+        $stmt = $this->db->prepare('SELECT ts, meter, t1, t2, tariff_source, day_tariff FROM tariff_checkpoints WHERE ts >= ? AND ts <= ? ORDER BY ts, id');
+        $stmt->execute([$from, $to]);
+        return $stmt->fetchAll();
     }
 
     /** Wiersze sprzed migracji przypisuje do bieżącego licznika (wywołuje poller przy starcie). */
@@ -165,6 +189,122 @@ final class EnergyStore
         $stmt = $this->db->prepare('SELECT ts, key, level, message, delivery FROM events WHERE ts >= ? AND ts < ? ORDER BY ts DESC LIMIT ?');
         $stmt->execute([$from, $to, $limit]);
         return $stmt->fetchAll();
+    }
+
+    /** Daily statistics use the report's counter-delta semantics and persisted intervals only. */
+    public function statistics(DateTimeImmutable $from, DateTimeImmutable $to, float $maxKw, int $now): array
+    {
+        $days = [];
+        $totals = ['energy_import_kwh' => null, 'energy_export_kwh' => null, 'peak_kw' => null,
+            'interval_average_peak_kw' => null, 'intervals_above_max' => 0];
+        $levels = [];
+        foreach (['actual', 'forecast'] as $type) {
+            $levels[$type] = ['levels' => [], 'below_all_thresholds' => 0, 'unavailable' => 0];
+        }
+        $quality = ['days' => 0, 'days_with_intervals' => 0, 'days_with_snapshot' => 0,
+            'days_with_completed_day_night' => 0, 'intervals' => 0, 'intervals_evaluated' => 0,
+            'intervals_unevaluated' => 0, 'time_unreliable' => true];
+        for ($date = $from; $date <= $to; $date = $date->modify('+1 day')) {
+            $key = $date->format('Y-m-d');
+            $end = $date->modify('+1 day')->getTimestamp();
+            $rows = $this->rows($date->getTimestamp(), $end);
+            $report = $this->report('day', $key);
+            $dn = DayNight::completedReport($this, $key, $now);
+            $completed = isset($dn['deviation_percent'], $dn['actual_deviation_percent']);
+            $snapshotTimezone = $dn['snapshot']['timezone'] ?? null;
+            $thresholds = $dn['snapshot']['settings']['thresholds'] ?? null;
+            $classifications = [
+                'actual' => DayNight::thresholdLevel($dn['actual_deviation_percent'] ?? null, $thresholds),
+                'forecast' => DayNight::thresholdLevel($dn['deviation_percent'] ?? null, $thresholds),
+            ];
+            foreach ($classifications as $type => $classification) {
+                if ($classification['status'] !== 'matched') {
+                    $levels[$type][$classification['status']]++;
+                    continue;
+                }
+                $level = $classification['level'];
+                $levelKey = json_encode($level, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+                if (!isset($levels[$type]['levels'][$levelKey])) {
+                    $levels[$type]['levels'][$levelKey] = $level + ['days' => 0];
+                }
+                $levels[$type]['levels'][$levelKey]['days']++;
+            }
+            $peak = null;
+            $averagePeak = null;
+            $evaluated = 0;
+            $above = 0;
+            foreach ($rows as $row) {
+                if ($row['p_max'] !== null) {
+                    $peak = max($peak ?? -INF, (float) $row['p_max'] / 1000);
+                }
+                if ($row['p_avg'] !== null && $row['covered_s'] >= $row['period'] * 0.8) {
+                    $avg = (float) $row['p_avg'] / 1000;
+                    $averagePeak = max($averagePeak ?? -INF, $avg);
+                    $evaluated++;
+                    $above += (int) ($avg > $maxKw);
+                }
+            }
+            $row = ['date' => $key, 'energy_import_kwh' => $report['totals']['e_imp'],
+                'energy_export_kwh' => $report['totals']['e_exp'],
+                'day_avg_kw' => $dn['day_average_kw'] ?? null, 'night_avg_kw' => $dn['night_average_kw'] ?? null,
+                'deviation_percent' => $dn['deviation_percent'] ?? null,
+                'actual_night_avg_kw' => $dn['actual_night_avg_kw'] ?? null,
+                'actual_deviation_percent' => $dn['actual_deviation_percent'] ?? null,
+                'day_night_actual_level' => $classifications['actual']['level'],
+                'day_night_forecast_level' => $classifications['forecast']['level'],
+                'day_night_actual_level_status' => $classifications['actual']['status'],
+                'day_night_forecast_level_status' => $classifications['forecast']['status'],
+                'day_night_thresholds' => $thresholds,
+                'day_night_snapshot_created_at' => isset($dn['snapshot']['created_at']) ? (int) $dn['snapshot']['created_at'] : null,
+                'day_night_snapshot_updated_at' => isset($dn['snapshot']['updated_at']) ? (int) $dn['snapshot']['updated_at'] : null,
+                'evening_forecast_kwh' => $dn['evening_forecast_kwh'] ?? null,
+                'evening_actual_kwh' => $dn['evening_actual_kwh'] ?? null,
+                'morning_actual_kwh' => $dn['morning_actual_kwh'] ?? null, 'day_actual_kwh' => $dn['day_actual_kwh'] ?? null,
+                'tariff_day_kwh' => $dn['tariff_day_kwh'] ?? null, 'tariff_night_kwh' => $dn['tariff_night_kwh'] ?? null,
+                'tariff_totals_approximate' => $dn['tariff_totals_approximate'] ?? null,
+                'peak_kw' => $peak === null ? null : round($peak, 4),
+                'interval_average_peak_kw' => $averagePeak === null ? null : round($averagePeak, 4),
+                'intervals_above_max' => $evaluated ? $above : null,
+                'data_quality' => ['intervals' => count($rows), 'intervals_evaluated' => $evaluated,
+                    'intervals_unevaluated' => count($rows) - $evaluated, 'snapshot_available' => $dn['snapshot'] !== null,
+                    'day_elapsed' => $snapshotTimezone === null ? null : $dn['available'],
+                    'day_night_completed' => $completed, 'snapshot_timezone' => $snapshotTimezone,
+                    'timezone_mismatch' => $snapshotTimezone === null ? null : $snapshotTimezone !== $from->getTimezone()->getName(),
+                    'time_unreliable' => true, 'warnings' => $dn['warnings']]];
+            $days[] = $row;
+            foreach (['energy_import_kwh', 'energy_export_kwh'] as $field) {
+                if ($row[$field] !== null) {
+                    $totals[$field] = round(($totals[$field] ?? 0) + $row[$field], 4);
+                }
+            }
+            foreach (['peak_kw', 'interval_average_peak_kw'] as $field) {
+                if ($row[$field] !== null) {
+                    $totals[$field] = max($totals[$field] ?? -INF, $row[$field]);
+                }
+            }
+            $totals['intervals_above_max'] += $above;
+            $quality['days']++;
+            $quality['days_with_intervals'] += (int) (count($rows) > 0);
+            $quality['days_with_snapshot'] += (int) ($dn['snapshot'] !== null);
+            $quality['days_with_completed_day_night'] += (int) $completed;
+            $quality['intervals'] += count($rows);
+            $quality['intervals_evaluated'] += $evaluated;
+            $quality['intervals_unevaluated'] += count($rows) - $evaluated;
+        }
+        if (!$quality['intervals_evaluated']) {
+            $totals['intervals_above_max'] = null;
+        }
+        foreach ($levels as &$summary) {
+            $summary['levels'] = array_values($summary['levels']);
+            usort($summary['levels'], fn ($a, $b) => ($a['percent'] <=> $b['percent']) ?: strcmp($a['color'], $b['color']));
+        }
+        unset($summary);
+        $totals['day_night_levels'] = $levels;
+        return ['from' => $from->format('Y-m-d'), 'to' => $to->format('Y-m-d'),
+            'timezone' => $from->getTimezone()->getName(),
+            'max_kw' => $maxKw, 'max_reference' => 'explicit_request_not_historical',
+            'exceedance_basis' => 'interval_average_import_kw_gt_max_with_at_least_80_percent_coverage',
+            'peak_basis' => 'maximum_sampled_power', 'daily' => $days, 'total' => $totals, 'data_quality' => $quality];
     }
 
     /**

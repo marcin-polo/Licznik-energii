@@ -48,6 +48,7 @@ const $ = (id) => document.getElementById(id);
 const esc = MeterUI.escape;
 const params = new URLSearchParams(location.search);
 const name = decodeURIComponent((location.pathname.match(/\/d\/([^/]+)/) || [])[1] || '');
+const kiosk = /^\/kiosk\/?$/.test(location.pathname);
 const CHART_THEME = { grid: '#222', text: '#777' };
 
 const history = new MeterHistory();
@@ -57,11 +58,12 @@ let rows = [];          // [[cell, ...], ...]
 let lastState = null;
 
 function resolveScreen(settings) {
-  if (params.has('keys')) {
+  if (!kiosk && params.has('keys')) {
     const keys = params.get('keys').split(',').filter(Boolean);
     return { title: params.get('title') || '', rows: [{ height: 1, cells: keys.map((key) => ({ type: 'value', key, kw: params.has('kw'), bar: true, width: 1 })) }] };
   }
   const screens = settings?.screens || {};
+  if (kiosk) return settings?.kiosk_screen ? screens[settings.kiosk_screen] : null;
   return name ? screens[name] : Object.values(screens)[0];
 }
 
@@ -244,7 +246,7 @@ async function poll() {
       signature = sig;
       rows = [];
       if (screen) await build(state, screen);
-      else showMessage(`Nie ma ekranu „${esc(name)}”.`, state.settings);
+      else showMessage(kiosk ? 'Nie wybrano dostępnego ekranu kiosku. Wybierz go w panelu administracyjnym i zapisz.' : `Nie ma ekranu „${esc(name)}”.`, state.settings);
     }
     const fresh = state.ok && state.values && history.push(state.updated_at, state.values);
     lastState = state;

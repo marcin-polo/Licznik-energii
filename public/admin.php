@@ -78,7 +78,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($dayNightError = Settings::dayNightError($body['settings']['day_night'])) {
                     respond(['error' => $dayNightError], 400);
                 }
-                respond(['ok' => true, 'settings' => Settings::save((array) ($body['settings'] ?? []))]);
+                $kiosk = $body['settings']['kiosk_screen'] ?? null;
+                $screens = Settings::sanitize(['screens' => $body['settings']['screens']])['screens'];
+                if ($kiosk !== null && (!is_string($kiosk) || !isset($screens[$kiosk]))) {
+                    respond(['error' => 'Wybierz istniejący ekran kiosku'], 400);
+                }
+                try {
+                    $saved = Settings::save($body['settings'], is_string($body['version'] ?? null) ? $body['version'] : '');
+                } catch (DomainException $e) {
+                    respond(['error' => $e->getMessage()], 409);
+                }
+                respond(['ok' => true, 'settings' => $saved, 'version' => Settings::version($saved)]);
             }
             if ($action === 'test_meter') {
                 $conn = Settings::connection(['connection' => Settings::sanitize(['connection' => (array) ($body['connection'] ?? [])])['connection']], $config);
@@ -286,6 +296,7 @@ $h = fn (string $s) => htmlspecialchars($s, ENT_QUOTES);
     }
     $boot = [
         'settings' => $settings,
+        'version' => Settings::version($settings),
         'registers' => Meter::describeDefinition($definition) + Demand::registers($config['demand_minutes']),
         'modbus' => ['host' => $activeConnection['host'], 'port' => $activeConnection['port'], 'unit' => $activeConnection['unit'], 'type' => $activeConnection['type']],
         'envConnection' => ['type' => $config['meter_type'], 'host' => $config['host'], 'port' => $config['port'], 'unit' => $config['unit_id'], 'timeout' => $config['timeout']],
@@ -321,6 +332,7 @@ $h = fn (string $s) => htmlspecialchars($s, ENT_QUOTES);
   </nav>
 
   <section data-panel="screens">
+    <div class="card" id="kiosk-control"></div>
     <div class="layout">
       <div class="card screen-list" id="screen-list"></div>
       <div class="card" id="screen-editor"></div>

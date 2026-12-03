@@ -16,7 +16,8 @@ final class Settings
     public const INTERVAL_MAX = 60.0;
     public const DEFAULT_COLORS = ['normal' => '#ffffff', 'export' => '#22c55e', 'warning' => '#facc15', 'alarm' => '#ef4444'];
     public const DEFAULT_DAY_NIGHT = [
-        'day_start' => '07:00', 'day_end' => '22:00', 'evening_forecast_kwh' => 0.0,
+        'day_start' => '07:00', 'day_end' => '22:00', 'evening_forecast_kwh' => 0.0, 'max_kw' => null,
+        'tariff_source' => 'schedule', 'day_tariff' => 't1',
         'thresholds' => [['percent' => 0.0, 'color' => '#22c55e'], ['percent' => 50.0, 'color' => '#facc15'], ['percent' => 100.0, 'color' => '#ef4444']],
     ];
 
@@ -38,11 +39,28 @@ final class Settings
         return self::sanitize($data);
     }
 
-    public static function save(array $input): array
+    public static function version(array $settings): string
     {
-        $settings = self::sanitize($input);
-        self::writeAtomic(self::dir() . '/settings.json', json_encode($settings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION) . "\n");
-        return $settings;
+        return hash('sha256', serialize($settings));
+    }
+
+    public static function save(array $input, string $version): array
+    {
+        $lock = fopen(self::dir() . '/settings.lock', 'c');
+        if (!$lock || !flock($lock, LOCK_EX)) {
+            throw new RuntimeException('Nie można zablokować ustawień');
+        }
+        try {
+            if (!hash_equals(self::version(self::load()), $version)) {
+                throw new DomainException('Ustawienia zmieniły się w innej sesji. Odśwież panel przed zapisem.');
+            }
+            $settings = self::sanitize($input);
+            self::writeAtomic(self::dir() . '/settings.json', json_encode($settings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION) . "\n");
+            return $settings;
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
     }
 
     public static function checkPassword(string $password): bool
@@ -140,6 +158,13 @@ final class Settings
         ];
 
         $dayNight = is_array($in['day_night'] ?? null) ? array_replace(self::DEFAULT_DAY_NIGHT, $in['day_night']) : self::DEFAULT_DAY_NIGHT;
+        foreach (['tariff_source' => ['schedule', 'meter'], 'day_tariff' => ['t1', 't2']] as $field => $choices) {
+            if (!in_array($dayNight[$field], $choices, true)) {
+                $dayNight[$field] = self::DEFAULT_DAY_NIGHT[$field];
+            }
+        }
+        $maxKw = $dayNight['max_kw'];
+        $dayNight['max_kw'] = is_numeric($maxKw) && is_finite((float) $maxKw) && (float) $maxKw > 0 ? (float) $maxKw : null;
         if (self::dayNightError($dayNight) !== null) {
             $dayNight = self::DEFAULT_DAY_NIGHT;
         }
@@ -148,12 +173,20 @@ final class Settings
         usort($dayNight['thresholds'], fn ($a, $b) => $a['percent'] <=> $b['percent']);
         $dayNight = array_intersect_key($dayNight, self::DEFAULT_DAY_NIGHT);
 
-        return ['connection' => $connection, 'poll_interval' => $interval, 'colors' => $colors, 'thresholds' => $thresholds, 'screens' => $screens, 'day_night' => $dayNight,
+        $kiosk = $in['kiosk_screen'] ?? null;
+        $kiosk = is_string($kiosk) && isset($screens[$kiosk]) ? $kiosk : null;
+        return ['connection' => $connection, 'poll_interval' => $interval, 'colors' => $colors, 'thresholds' => $thresholds, 'screens' => $screens, 'kiosk_screen' => $kiosk, 'day_night' => $dayNight,
             'notifications' => self::notifications((array) ($in['notifications'] ?? []))];
     }
 
     public static function dayNightError(array $d): ?string
     {
+        if (array_key_exists('tariff_source', $d) && !in_array($d['tariff_source'], ['schedule', 'meter'], true)) {
+            return 'Źródło taryfy musi być harmonogramem albo licznikiem.';
+        }
+        if (array_key_exists('day_tariff', $d) && !in_array($d['day_tariff'], ['t1', 't2'], true)) {
+            return 'Taryfa dzienna musi być T1 albo T2.';
+        }
         foreach (['day_start', 'day_end'] as $field) {
             if (!is_string($d[$field] ?? null) || !preg_match('/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/D', $d[$field])) {
                 return 'Godziny dnia muszą mieć format HH:MM.';
@@ -165,6 +198,10 @@ final class Settings
         $forecast = $d['evening_forecast_kwh'] ?? null;
         if (!is_numeric($forecast) || !is_finite((float) $forecast) || (float) $forecast < 0) {
             return 'Prognoza wieczorna musi być nieujemną liczbą kWh.';
+        }
+        $maxKw = $d['max_kw'] ?? null;
+        if ($maxKw !== null && (!is_numeric($maxKw) || !is_finite((float) $maxKw) || (float) $maxKw <= 0)) {
+            return 'Moc maksymalna musi być dodatnią liczbą kW albo pozostać pusta.';
         }
         if (!is_array($d['thresholds'] ?? null) || !array_is_list($d['thresholds']) || !$d['thresholds']) {
             return 'Dodaj co najmniej jeden próg koloru.';

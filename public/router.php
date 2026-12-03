@@ -4,7 +4,7 @@
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
 // /d/<nazwa> -> ekran pełnoekranowy
-if (preg_match('#^/d(/[A-Za-z0-9_-]*)?/?$#', $path)) {
+if (preg_match('#^/d(/[A-Za-z0-9_-]*)?/?$#', $path) || preg_match('#^/kiosk/?$#', $path)) {
     header('Content-Type: text/html; charset=utf-8');
     readfile(__DIR__ . '/display.html');
     return true;

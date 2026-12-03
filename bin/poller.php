@@ -67,7 +67,12 @@ $state = [
 // Połączenie z licznikiem (typ, adres) – z panelu albo z .env; zmiana w panelu przełącza licznik w locie.
 $connection = null;
 $client = $meter = $demand = $alerts = null;
-$connect = function (array $conn) use (&$connection, &$client, &$meter, &$demand, &$alerts, &$state, $store, $config, $log): bool {
+$tariffT1Key = null;
+$tariffT2Available = false;
+$checkpointAt = 0;
+$checkpointMeter = null;
+$checkpointDiscontinuity = false;
+$connect = function (array $conn) use (&$connection, &$client, &$meter, &$demand, &$alerts, &$state, &$tariffT1Key, &$tariffT2Available, &$checkpointMeter, &$checkpointDiscontinuity, $store, $config, $log): bool {
     try {
         $definition = Meter::load($conn['type']);
         $newClient = new ModbusTcpClient($conn['host'], $conn['port'], $conn['timeout']);
@@ -81,7 +86,16 @@ $connect = function (array $conn) use (&$connection, &$client, &$meter, &$demand
     }
     $demand?->flush();
     $client?->close();
+    $checkpointDiscontinuity = $checkpointDiscontinuity || ($connection !== null && ($tariffT1Key === null || !$tariffT2Available));
+    $checkpointMeter = null;
     $connection = $conn;
+    $registers = $definition['registers'];
+    $tariffT1Key = ($registers['energy_active_import_t1']['unit'] ?? null) === 'kWh' ? 'energy_active_import_t1' : null;
+    if ($tariffT1Key === null && ($registers['energy_active_import']['unit'] ?? null) === 'kWh'
+        && preg_match('/\(T1\)\s*$/i', $registers['energy_active_import']['label'] ?? '')) {
+        $tariffT1Key = 'energy_active_import';
+    }
+    $tariffT2Available = ($registers['energy_active_import_t2']['unit'] ?? null) === 'kWh';
     $client = $newClient;
     $meter = $newMeter;
     $demand = new Demand($store, $conn['id']);
@@ -137,6 +151,24 @@ while (true) {
     $start = microtime(true);
     try {
         $values = $meter->read();
+        $readAt = time();
+        if ($tariffT1Key !== null && $tariffT2Available
+            && ($checkpointMeter !== $connection['id'] || $readAt - $checkpointAt >= 30 || $readAt < $checkpointAt)) {
+            try {
+                if ($checkpointDiscontinuity) {
+                    // Do not bridge a period during which an unsupported meter was selected.
+                    $store->checkpointTariffs($readAt, $connection['id'], [], $settings['day_night']);
+                    $checkpointDiscontinuity = false;
+                }
+                $rawTariffs = ['energy_active_import_t1' => $values[$tariffT1Key] ?? null,
+                    'energy_active_import_t2' => $values['energy_active_import_t2'] ?? null];
+                $store->checkpointTariffs($readAt, $connection['id'], $rawTariffs, $settings['day_night']);
+                $checkpointAt = $readAt;
+                $checkpointMeter = $connection['id'];
+            } catch (Throwable $e) {
+                $log('Błąd zapisu taryf: ' . $e->getMessage());
+            }
+        }
         try {
             $values += $demand->update($start, $values, $interval);
         } catch (Throwable $e) {

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Statystyki energii</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f5f7; --card:#fff; --text:#1d2330; --muted:#596575; --line:#dce1e8; --blue:#2563eb; --green:#168047; --orange:#b45309; --red:#c52b36; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#11141a; --card:#1a1f28; --text:#e6e8ec; --muted:#aab4c1; --line:#374151; --blue:#72a7ff; --green:#55d38a; --orange:#ffbd66; --red:#ff818a; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:1100px; margin:auto; padding:16px; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; margin-bottom:18px; }
+  h1 { font-size:22px; margin:0; flex:1 1 220px; } h2 { font-size:17px; margin:0 0 8px; }
+  a { color:var(--blue); } .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  form { display:flex; flex-wrap:wrap; align-items:end; gap:12px; } label { display:grid; gap:4px; font-size:13px; font-weight:600; flex:1 1 150px; }
+  input,button { font:inherit; color:var(--text); background:var(--card); border:1px solid var(--line); border-radius:6px; min-height:44px; padding:8px; width:100%; }
+  button { width:auto; padding:8px 20px; background:var(--blue); border-color:var(--blue); color:#fff; font-weight:600; cursor:pointer; }
+  :focus-visible { outline:3px solid var(--orange); outline-offset:2px; }
+  .hint { color:var(--muted); font-size:13px; margin:8px 0 0; } .status { min-height:1.5em; margin:10px 0 0; } .error { color:var(--red); }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:16px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; } .tile span { display:block; font-size:13px; color:var(--muted); } .tile strong { font-size:21px; font-variant-numeric:tabular-nums; }
+  .legend { display:flex; flex-wrap:wrap; gap:8px 16px; color:var(--muted); font-size:13px; } .legend span::before { content:""; display:inline-block; width:12px; height:3px; vertical-align:middle; margin-right:6px; background:var(--color); }
+  .legend .dashed::before { height:0; background:none; border-top:3px dashed var(--color); }
+  .level-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; } .level-grid h3 { font-size:15px; margin:0 0 8px; } .level-grid ul { padding:0; margin:0; list-style:none; } .level-grid li { padding:4px 0; } .dot { display:inline-block; width:12px; height:12px; border:1px solid var(--muted); border-radius:50%; margin-right:6px; vertical-align:middle; }
+  canvas { display:block; width:100%; height:240px; margin-top:8px; } .wrap { overflow-x:auto; } table { width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; } th,td { text-align:right; padding:8px; border-bottom:1px solid var(--line); white-space:nowrap; } th { color:var(--muted); } th:first-child,td:first-child { text-align:left; position:sticky; left:0; background:var(--card); }
+  @media(max-width:600px) { main { padding:12px; } .card { padding:12px; } canvas { height:210px; } form label { flex-basis:calc(50% - 12px); } form label:last-of-type { flex-basis:100%; } form button { width:100%; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Statystyki energii</h1><a href="raport.html">Raport</a><a href="admin.php">Administracja</a><a href="./">Na żywo</a></header>
+  <section class="card" aria-labelledby="filters-title">
+    <h2 id="filters-title">Zakres i punkt odniesienia</h2>
+    <form id="filters">
+      <label>Od <input id="from" type="date" required></label>
+      <label>Do <input id="to" type="date" required></label>
+      <label>Aktualny próg mocy (kW) <input id="max" type="number" min="0" step="any" required inputmode="decimal"></label>
+      <button type="submit">Pokaż statystyki</button>
+    </form>
+    <p class="hint">Maksymalnie 366 dni włącznie. Próg jest aktualnym punktem odniesienia dla całego zakresu, nie historycznym limitem. Zmiana tutaj nie zapisuje ustawień; trwałą zmianę wykonaj w administracji.</p>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </section>
+  <div id="results" hidden>
+    <section class="tiles" id="tiles" aria-label="Podsumowanie"></section>
+    <section class="card"><h2>Energia dzienna</h2><div class="legend"><span style="--color:var(--blue)">Pobrana (kWh)</span><span style="--color:var(--green)">Oddana (kWh)</span></div><canvas id="energy" role="img" aria-label="Wykres dziennej energii pobranej i oddanej. Wartości dostępne są w tabeli poniżej."></canvas></section>
+    <section class="card"><h2>Odchylenie dnia od nocy</h2><div class="legend"><span class="dashed" style="--color:var(--orange)">Z prognozą wieczoru (%)</span><span style="--color:var(--blue)">Rzeczywiste (%)</span></div><canvas id="deviation" role="img" aria-label="Wykres odchylenia procentowego dnia od nocy, z prognozą wieczoru i rzeczywistego. Wartości dostępne są w tabeli poniżej."></canvas><p class="hint">Odchylenie = (średnia moc dnia / średnia moc nocy - 1) × 100%. Noc z prognozą to rzeczywisty poranek i zapisana prognoza wieczoru; noc rzeczywista to rzeczywisty poranek i wieczór. Brak danych lub zerowa średnia nocna uniemożliwia obliczenie odchylenia.</p></section>
+    <section class="card"><h2>Historyczne poziomy dnia i nocy</h2><p class="hint">Każdy dzień klasyfikowany jest według progów i kolorów zapisanych w jego obrazie ustawień. Ustawienia mogły się zmieniać, dlatego ten sam próg może wystąpić z różnymi kolorami. Poziom 0% jest poziomem bazowym, nie oznacza przekroczenia. To inne progi niż aktualny próg mocy w kW.</p><div class="level-grid"><div><h3>Odchylenie rzeczywiste</h3><ul id="actual-levels"></ul></div><div><h3>Odchylenie z prognozą wieczoru</h3><ul id="forecast-levels"></ul></div></div></section>
+    <section class="card"><h2>Moc i aktualny próg</h2><div class="legend"><span style="--color:var(--red)">Szczyt próbkowany (kW)</span><span style="--color:var(--blue)">Maks. średnia przedziału (kW)</span><span style="--color:var(--orange)">Aktualny próg (kW)</span></div><canvas id="demand" role="img" aria-label="Wykres szczytu mocy, maksymalnej średniej przedziału i aktualnego progu. Wartości dostępne są w tabeli poniżej."></canvas><p class="hint">Przekroczenia liczą przedziały, w których średnia p_avg jest większa od progu i pokrycie pomiarami wynosi co najmniej 80%. Szczyt próbkowany nie jest podstawą tego licznika. Dokładny czas przekroczenia nie jest znany.</p></section>
+    <section class="card"><h2>Dane dzienne</h2><p class="hint">Przewiń tabelę poziomo. „–” oznacza brak danych, nie zero; „≈” oznacza wartość przybliżoną. Sumy taryf licznika dotyczą całej doby i są niezależne od prognozy; łącznej taryfy nocnej nie można rozdzielić na poranek i wieczór. Statystyki obejmują tylko zapisane dane; bieżący dzień może być niepełny, a luki mogą uniemożliwić porównanie.</p><div class="wrap" tabindex="0" aria-label="Przewijana tabela danych dziennych"><table><thead><tr><th scope="col">Data</th><th scope="col">Pobrana kWh</th><th scope="col">Oddana kWh</th><th scope="col">Taryfa dzienna kWh</th><th scope="col">Taryfa nocna łącznie kWh</th><th scope="col">Dzień kW</th><th scope="col">Noc z prognozą kW</th><th scope="col">Noc rzeczywista kW</th><th scope="col">Odchylenie z prognozą %</th><th scope="col">Odchylenie rzeczywiste %</th><th scope="col">Poziom z prognozą</th><th scope="col">Poziom rzeczywisty</th><th scope="col">Szczyt kW</th><th scope="col">Maks. średnia kW</th><th scope="col">Przekroczenia</th><th scope="col">Ocenione / zapisane</th><th scope="col">Stan dnia/nocy</th><th scope="col">Ostrzeżenia</th></tr></thead><tbody id="rows"></tbody></table></div><p id="quality" class="hint"></p></section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fmt = (v, digits = 2) => typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('pl-PL', {maximumFractionDigits:digits, minimumFractionDigits:digits}) : '–';
+const warningText = {
+  no_forecast_snapshot: 'Brak obrazu prognozy', day_not_completed: 'Dzień niezakończony',
+  stale_live_reading: 'Nieaktualny odczyt', snapshot_created_after_day_end: 'Prognoza zapisana po końcu dnia',
+  interval_crosses_boundary: 'Przedział przekracza granicę', missing_interval_or_baseline: 'Brak przedziału lub stanu początkowego',
+  insufficient_baseline_coverage: 'Niewystarczające pokrycie stanu początkowego', insufficient_coverage: 'Niewystarczające pokrycie',
+  counter_reset: 'Reset licznika', zero_night_average: 'Zerowa średnia nocna prognozy', zero_actual_night_average: 'Zerowa rzeczywista średnia nocna',
+  invalid_live_interval: 'Nieprawidłowy bieżący przedział', live_interval_conflicts_with_persisted: 'Konflikt bieżącego i zapisanego przedziału',
+  reduced_power_coverage: 'Niepełne pokrycie pomiarami mocy', meter_identity_unknown: 'Nieznany licznik', counter_boundary_times_estimated: 'Przybliżone stany na granicach',
+  tariff_boundary_checkpoint_missing: 'Brak punktu taryfowego blisko granicy', tariff_meter_identity_unknown: 'Nieznany licznik w punktach taryfowych',
+  tariff_meter_changed: 'Zmiana licznika', tariff_counter_missing: 'Brak stanu taryfowego', tariff_mapping_changed_or_unknown: 'Zmiana lub brak przypisania taryf',
+  tariff_counter_reset: 'Reset licznika taryfowego', tariff_boundary_times_approximate: 'Przybliżone granice punktów taryfowych',
+  tariff_unobserved_resets_not_detectable: 'Reset między punktami może pozostać niewykryty', tariff_checkpoint_gap: 'Przerwa między punktami taryfowymi ponad 90 s',
+  tariff_mapping_invalid: 'Nieprawidłowe przypisanie taryfy', tariff_day_not_completed: 'Doba taryfowa niezakończona',
+};
+const localDate = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+let data = null, request = 0;
+const today = new Date();
+$('to').value = localDate(today);
+const start = new Date(today); start.setDate(start.getDate() - 29); $('from').value = localDate(start);
+
+function status(message, error = false) { $('status').textContent = message; $('status').classList.toggle('error', error); }
+function showLevel(container, level, state) {
+  if (state !== 'matched' || !level || typeof level.percent !== 'number' || !Number.isFinite(level.percent)) {
+    container.textContent = state === 'below_all_thresholds' ? 'Poniżej wszystkich progów' : 'Niedostępny';
+    return;
+  }
+  const color = typeof level.color === 'string' && /^#[0-9a-f]{6}$/i.test(level.color) ? level.color : null;
+  if (color) { const dot = document.createElement('span'); dot.className = 'dot'; dot.style.backgroundColor = color; dot.setAttribute('aria-hidden','true'); container.append(dot); }
+  container.append(document.createTextNode(`${level.percent === 0 ? 'Poziom bazowy' : 'Próg'} ${fmt(level.percent)}% (${color || 'kolor niedostępny'})`));
+}
+function renderLevels(id, summary) {
+  const list = $(id); list.replaceChildren();
+  if (!summary) { const item = document.createElement('li'); item.textContent = 'Dane niedostępne'; list.append(item); return; }
+  (summary.levels || []).forEach(level => { const item = document.createElement('li'); showLevel(item,level,'matched'); item.append(document.createTextNode(`: ${fmt(level.days,0)} dni`)); list.append(item); });
+  [['Poniżej wszystkich progów',summary.below_all_thresholds],['Niedostępne',summary.unavailable]].forEach(([label,count]) => { const item = document.createElement('li'); item.textContent = `${label}: ${fmt(count,0)} dni`; list.append(item); });
+}
+function draw(id, series, threshold = null) {
+  const canvas = $(id), ctx = canvas.getContext('2d'), rect = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * ratio); canvas.height = Math.round(rect.height * ratio); ctx.setTransform(ratio,0,0,ratio,0,0);
+  const w = rect.width, h = rect.height, left = 55, right = 12, top = 14, bottom = 32, width = w-left-right, height = h-top-bottom;
+  const values = series.flatMap(s => data.daily.map(d => d[s.key]).filter(v => typeof v === 'number' && Number.isFinite(v)));
+  if (threshold !== null) values.push(threshold);
+  if (!values.length) { ctx.fillStyle = getComputedStyle(canvas).color; ctx.font = '13px system-ui'; ctx.fillText('Brak danych', left, top+20); return; }
+  let min = Math.min(0,...values), max = Math.max(0,...values); if (min === max) max = min + 1;
+  const y = v => top + (max-v)/(max-min)*height, x = i => left + (data.daily.length === 1 ? width/2 : i*width/(data.daily.length-1));
+  const style = getComputedStyle(document.documentElement); ctx.font = '11px system-ui'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let i=0; i<=4; i++) { const v = min+(max-min)*i/4, py = y(v); ctx.strokeStyle = style.getPropertyValue('--line'); ctx.beginPath(); ctx.moveTo(left,py); ctx.lineTo(w-right,py); ctx.stroke(); ctx.fillStyle = style.getPropertyValue('--muted'); ctx.fillText(fmt(v,1),left-6,py); }
+  ctx.textBaseline = 'top'; ctx.fillStyle = style.getPropertyValue('--muted'); ctx.textAlign = 'left'; ctx.fillText(data.daily[0].date,left,h-bottom+8); ctx.textAlign = 'right'; if (data.daily.length > 1) ctx.fillText(data.daily[data.daily.length-1].date,w-right,h-bottom+8);
+  if (threshold !== null) { ctx.strokeStyle = style.getPropertyValue('--orange'); ctx.setLineDash([5,4]); ctx.beginPath(); ctx.moveTo(left,y(threshold)); ctx.lineTo(w-right,y(threshold)); ctx.stroke(); ctx.setLineDash([]); }
+  series.forEach(s => { ctx.strokeStyle = style.getPropertyValue(s.color); ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 2; ctx.setLineDash(s.dashed ? [5,4] : []); let previous = false; ctx.beginPath(); data.daily.forEach((d,i) => { const v = d[s.key]; if (typeof v !== 'number' || !Number.isFinite(v)) { previous = false; return; } const px = x(i), py = y(v); if (previous) ctx.lineTo(px,py); else ctx.moveTo(px,py); previous = true; }); ctx.stroke(); ctx.setLineDash([]); data.daily.forEach((d,i) => { const v = d[s.key]; if (typeof v === 'number' && Number.isFinite(v)) { ctx.beginPath(); ctx.arc(x(i),y(v),2,0,2*Math.PI); ctx.fill(); } }); });
+}
+function render() {
+  const t = data.total, q = data.data_quality;
+  $('tiles').replaceChildren();
+  [['Pobrana energia',fmt(t.energy_import_kwh)+' kWh'],['Oddana energia',fmt(t.energy_export_kwh)+' kWh'],['Szczyt próbkowany',fmt(t.peak_kw)+' kW'],['Przekroczone przedziały',fmt(t.intervals_above_max,0)],['Aktualny próg',fmt(data.max_kw)+' kW']].forEach(([label,value]) => { const tile = document.createElement('div'); tile.className = 'tile'; const name = document.createElement('span'), number = document.createElement('strong'); name.textContent = label; number.textContent = value; tile.append(name,number); $('tiles').append(tile); });
+  renderLevels('actual-levels',t.day_night_levels?.actual); renderLevels('forecast-levels',t.day_night_levels?.forecast);
+  $('rows').replaceChildren();
+  data.daily.forEach(d => { const row = document.createElement('tr'), quality = d.data_quality || {}, tariff = v => (d.tariff_totals_approximate && Number.isFinite(v) ? '≈ ' : '') + fmt(v); [d.date,fmt(d.energy_import_kwh),fmt(d.energy_export_kwh),tariff(d.tariff_day_kwh),tariff(d.tariff_night_kwh),fmt(d.day_avg_kw),fmt(d.night_avg_kw),fmt(d.actual_night_avg_kw),fmt(d.deviation_percent),fmt(d.actual_deviation_percent),null,null,fmt(d.peak_kw),fmt(d.interval_average_peak_kw),fmt(d.intervals_above_max,0),`${quality.intervals_evaluated ?? '–'} / ${quality.intervals ?? '–'}`,quality.day_night_completed ? 'dzień zakończony' : (quality.snapshot_available ? 'nieukończony' : 'brak obrazu'),(quality.warnings || []).map(w => warningText[w] || `Nieznane ostrzeżenie: ${w}`).join('; ') || '–'].forEach((value,i) => { const cell = document.createElement(i === 0 ? 'th' : 'td'); if (i === 0) cell.scope = 'row'; if (i === 10) showLevel(cell,d.day_night_forecast_level,d.day_night_forecast_level_status); else if (i === 11) showLevel(cell,d.day_night_actual_level,d.day_night_actual_level_status); else cell.textContent = value; row.append(cell); }); $('rows').append(row); });
+  $('quality').textContent = `Dni z zapisanymi przedziałami: ${q.days_with_intervals} / ${q.days}; dni z obrazem ustawień: ${q.days_with_snapshot} / ${q.days}; zakończone raporty dnia/nocy: ${q.days_with_completed_day_night} / ${q.days} (poszczególne wartości mogą być niedostępne). Ocenione przedziały: ${q.intervals_evaluated}, nieocenione: ${q.intervals_unevaluated}. Sumy obejmują dostępne dane i mogą być niepełne.`;
+  $('results').hidden = false;
+  draw('energy',[{key:'energy_import_kwh',color:'--blue'},{key:'energy_export_kwh',color:'--green'}]);
+  draw('deviation',[{key:'deviation_percent',color:'--orange',dashed:true},{key:'actual_deviation_percent',color:'--blue'}]);
+  draw('demand',[{key:'peak_kw',color:'--red'},{key:'interval_average_peak_kw',color:'--blue'}],data.max_kw);
+}
+$('filters').addEventListener('submit', async e => {
+  e.preventDefault(); const from = $('from').value, to = $('to').value, max = Number($('max').value);
+  const days = (Date.parse(to+'T00:00:00Z') - Date.parse(from+'T00:00:00Z')) / 86400000;
+  if (!Number.isFinite(days) || days < 0 || days >= 366 || !Number.isFinite(max) || max <= 0) { status('Wybierz prawidłowy zakres do 366 dni i próg większy od zera.',true); return; }
+  const current = ++request; $('results').hidden = true; status('Pobieranie statystyk…');
+  try { const params = new URLSearchParams({statistics:'',from,to,max_kw:String(max)}); const response = await fetch('api.php?'+params,{cache:'no-store'}); const body = await response.json(); if (!response.ok) throw new Error(body.error || 'Nie udało się pobrać danych.'); if (current !== request) return; data = body; render(); status(`Dane dla ${body.from} – ${body.to}; strefa: ${body.timezone}.`); }
+  catch (error) { if (current === request) status('Błąd: '+error.message,true); }
+});
+window.addEventListener('resize', () => { if (data && !$('results').hidden) render(); });
+(async () => { try { const response = await fetch('api.php',{cache:'no-store'}); if (!response.ok) throw new Error(); const body = await response.json(); const max = body.settings?.day_night?.max_kw; if (typeof max === 'number' && Number.isFinite(max) && max > 0) { if (!$('max').value) $('max').value = max; if (!request) $('filters').requestSubmit(); } else if (!request) status('Podaj aktualny próg mocy, aby wyświetlić statystyki.'); } catch { if (!request) status('Nie udało się pobrać ustawień. Podaj aktualny próg mocy ręcznie.',true); } })();
+</script>
+</body>
+</html>

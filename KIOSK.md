@@ -1,0 +1,79 @@
+# Debian kiosk deployment
+
+This example uses one Debian machine as the application server and a mini PC as
+the display. They can also be the same machine. The phone and kiosk must reach
+the server over the local network; use the server's reserved DHCP address or a
+local DNS name in place of `SERVER_IP` below. `/kiosk` is shared by all kiosk
+clients, while `/d/moc` and other `/d/<name>` URLs remain independent.
+
+## Application server
+
+1. Install Docker Engine and the Docker Compose plugin using Docker's current
+   Debian installation instructions. Confirm `docker compose version` works.
+2. From the project directory run `docker compose up -d --build`. The default
+   web port is 8080; `WEB_PORT` can change it. Configure the meter as needed in
+   the admin panel or the optional `.env` file. Keep the `config` and `data`
+   directories persistent and backed up; they contain settings and history.
+3. Open `http://SERVER_IP:8080/admin.php` on the phone, log in, immediately
+   change the default password in the password tab, and select an existing
+   screen under "Ekran kiosku". Press "Zapisz". Open
+   `http://SERVER_IP:8080/kiosk` to check it. Changes normally appear within
+   a few seconds. If another admin saved meanwhile, refresh the panel and
+   reapply your changes rather than overwriting them.
+
+## Mini PC
+
+1. Install a supported Debian release, a lightweight graphical desktop/session,
+   Chromium and the network tools appropriate to that desktop. Package and
+   session names differ between Debian releases; check the available packages
+   and confirm the Chromium executable with `command -v chromium` (some systems
+   use `chromium-browser`). Do not run Chromium as root.
+2. Create a dedicated unprivileged kiosk account. Enable graphical automatic
+   login for that account in the chosen display manager, following its own
+   documentation. Physical access to an auto-logged-in account grants access
+   to that account, so restrict physical access and its permissions.
+3. Test in that graphical session:
+
+   ```sh
+   chromium --kiosk --no-first-run http://SERVER_IP:8080/kiosk
+   ```
+
+   Substitute the executable found above. Configure the desktop's session
+   autostart to run the same command after login. For desktops supporting the
+   XDG autostart specification, create a launcher at
+   `~/.config/autostart/meter-kiosk.desktop` for the kiosk user:
+
+   ```ini
+   [Desktop Entry]
+   Type=Application
+   Name=Meter kiosk
+   Exec=chromium --kiosk --no-first-run http://SERVER_IP:8080/kiosk
+   ```
+
+   Create the parent directory if necessary and use the actual executable and
+   address. Some minimal window managers do not process XDG autostart; use
+   their documented session startup mechanism instead. Verify after reboot.
+   Once the display page has loaded, it retries API requests after network loss.
+   If Chromium starts before the server is reachable, its error page may need
+   a manual reload; arrange startup ordering or a browser restart if unattended
+   recovery from that situation is required.
+
+## Network and power
+
+- Connect the mini PC and phone to a trusted LAN or Wi-Fi with WPA2/WPA3 and a
+  strong passphrase. Set up Wi-Fi with the chosen desktop/network manager; make
+  the connection available before or at kiosk login. Check client isolation and
+  firewall rules if the phone cannot reach the server. Avoid public Wi-Fi.
+- The web service and display are not encrypted by default, and the admin
+  password is sent over the connection. Do not expose port 8080 to the Internet.
+  For untrusted networks use a VPN or a properly configured HTTPS reverse proxy
+  with trusted certificates and restrict access to authorized devices. The
+  public display/API is readable without login; protect the LAN accordingly.
+- Disable automatic suspend, screen blanking and display power saving in the
+  desktop/session power settings, including lid-close behavior if applicable.
+  On X11, `xset s off` and `xset -dpms` can be added to session startup if
+  supported; Wayland compositors have their own settings. Browser wake lock is
+  not a substitute for OS power settings and may require HTTPS or localhost.
+  Confirm the display stays on and recovers after reboot and network loss.
+- Removing the selected screen clears the selection on save. The kiosk shows a
+  message until another screen is selected; direct `/d/` links are unaffected.

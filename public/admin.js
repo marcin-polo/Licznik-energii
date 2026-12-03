@@ -9,6 +9,7 @@ const MAX_ROWS = 6, MAX_CELLS = 6;
 
 let S = structuredClone(BOOT.settings);   // edytowane ustawienia
 let savedJson = JSON.stringify(S);
+let version = BOOT.version;
 let current = Object.keys(S.screens)[0] ?? null;
 let live = null;                           // bieżący stan z api.php
 const levelOf = MeterUI.levelTracker();
@@ -35,7 +36,7 @@ function setPath(path, value) {
   // Klucze najwyższego poziomu zostają (null), żeby porównanie „niezapisane zmiany” nie zależało od kolejności kluczy.
   // Puste pole połączenia = null (wartość z .env); text '' też traktujemy jak puste.
   if (parts[0] === 'connection' && value === '') value = null;
-  if ((value === null || value === undefined) && parts.length && parts[0] !== 'connection') delete obj[last]; else obj[last] = value ?? null;
+  if ((value === null || value === undefined) && parts.length && parts[0] !== 'connection' && path !== 'day_night|max_kw') delete obj[last]; else obj[last] = value ?? null;
 }
 
 function readInput(el) {
@@ -68,6 +69,15 @@ function renderScreenList() {
   $('screen-list').innerHTML = Object.entries(S.screens).map(([name, s]) =>
     `<button data-act="select" data-name="${esc(name)}" class="${name === current ? 'active' : ''}">${esc(s.title || name)}<small>/d/${esc(name)}</small></button>`).join('')
     + '<button data-act="new-screen">+ Nowy ekran</button>';
+}
+
+function renderKiosk() {
+  $('kiosk-control').innerHTML = `<h2>Ekran kiosku</h2>
+    <p class="hint">Na mini PC otwórz <a href="/kiosk" target="_blank">/kiosk</a>. Wybierz ekran i naciśnij Zapisz; zmiana obejmie wszystkie kioski w ciągu kilku sekund.</p>
+    <label class="field">Wyświetlany ekran<select data-path="kiosk_screen" style="min-height:44px;max-width:100%">
+      <option value="">Brak wyboru</option>
+      ${Object.entries(S.screens).map(([name, screen]) => `<option value="${esc(name)}" ${S.kiosk_screen === name ? 'selected' : ''}>${esc(screen.title || name)} (${esc(name)})</option>`).join('')}
+    </select></label>`;
 }
 
 function renderEditor() {
@@ -209,6 +219,7 @@ function act(btn) {
     case 'del-screen':
       if (!confirm(`Usunąć ekran „${s.title || current}”?`)) return;
       delete S.screens[current];
+      if (S.kiosk_screen === current) S.kiosk_screen = null;
       current = Object.keys(S.screens)[0] ?? null;
       break;
     case 'add-row': s.rows.push({ height: 1, cells: [newCell('value')] }); break;
@@ -222,6 +233,7 @@ function act(btn) {
     default: return;
   }
   renderScreenList();
+  renderKiosk();
   renderEditor();
   changed();
 }
@@ -247,6 +259,7 @@ document.addEventListener('input', (e) => {
     renderEditor();
   } else if (el.dataset.path) {
     setPath(el.dataset.path, readInput(el));
+    if (el.dataset.path === 'kiosk_screen' && !el.value) S.kiosk_screen = null;
     if (el.dataset.path.startsWith('thresholds|')) cleanThreshold(el.dataset.path.split('|')[1]);
     if (el.dataset.path.startsWith('colors|')) renderSwatch();
     if (el.dataset.path.startsWith('notifications|')) renderNotifyState();
@@ -255,7 +268,7 @@ document.addEventListener('input', (e) => {
       document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b.dataset.preset === String(S.poll_interval ?? '')));
       renderReadingLive();
     }
-    if (el.dataset.path.endsWith('|title')) renderScreenList();
+    if (el.dataset.path.endsWith('|title')) { renderScreenList(); renderKiosk(); }
   } else {
     return;
   }
@@ -277,8 +290,10 @@ document.addEventListener('change', (e) => {
   }
   // Zachowaj kolejność ekranów.
   S.screens = Object.fromEntries(Object.entries(S.screens).map(([k, v]) => [k === current ? name : k, v]));
+  if (S.kiosk_screen === current) S.kiosk_screen = name;
   current = name;
   renderScreenList();
+  renderKiosk();
   renderEditor();
   changed();
 });
@@ -335,10 +350,22 @@ function renderDayNight() {
   $('day-night').innerHTML = `<h2>Porównanie dnia i nocy</h2>
     <p class="hint">Dzień trwa od początku (włącznie) do końca (bez tej godziny); pozostały czas to noc. Początek musi być wcześniejszy od końca.</p>
     <div class="fields">
+      <label class="field">Źródło taryfy<select data-path="day_night|tariff_source">
+        <option value="schedule" ${d.tariff_source === 'schedule' ? 'selected' : ''}>Harmonogram</option>
+        <option value="meter" ${d.tariff_source === 'meter' ? 'selected' : ''}>Licznik</option>
+      </select></label>
+      <label class="field">Taryfa dzienna licznika<select data-path="day_night|day_tariff">
+        <option value="t1" ${d.day_tariff === 't1' ? 'selected' : ''}>T1 (noc: T2)</option>
+        <option value="t2" ${d.day_tariff === 't2' ? 'selected' : ''}>T2 (noc: T1)</option>
+      </select></label>
       <label class="field">Początek dnia<input type="time" data-path="day_night|day_start" value="${esc(d.day_start)}"></label>
       <label class="field">Koniec dnia<input type="time" data-path="day_night|day_end" value="${esc(d.day_end)}"></label>
       <label class="field">Prognoza wieczorna [kWh]<input type="number" min="0" step="any" data-kind="num" data-path="day_night|evening_forecast_kwh" value="${d.evening_forecast_kwh ?? ''}"></label>
+      <label class="field">Deklarowana moc maksymalna [kW]<input type="number" min="0" step="any" inputmode="decimal" id="day-night-max-kw" data-kind="num" data-path="day_night|max_kw" value="${d.max_kw ?? ''}" placeholder="Nie ustawiono"></label>
     </div>
+    <p class="hint">Taryfę PAC3200 trzeba przełączać zewnętrznie; wybrana taryfa dzienna i druga, nocna, muszą odpowiadać ustawionym godzinom dnia i nocy. Licznik musi być zasilany, aby rejestrować energię. Przy wielodniowych przerwach między odczytami nie można przypisać przyrostów taryf do poszczególnych dni.</p>
+    <p class="hint">Po wybraniu licznika raport pokazuje dodatkowo przybliżone całodobowe sumy T1/T2. Średnie poranne, dzienne i wieczorne nadal wymagają odczytów według harmonogramu.</p>
+    <p class="hint">Moc maksymalna jest opcjonalna; wpisz dodatnią wartość w kW lub pozostaw pole puste. Jest używana jako domyślny próg w statystykach.</p>
     <p class="hint">Prognoza wieczorna to nieujemna ilość energii w kWh uwzględniana w porównaniu; 0 oznacza brak dodatkowej prognozy. Progi są bezwzględnymi granicami procentowymi, nie przyrostami: obowiązuje kolor najwyższego progu nie większego od wyniku. Poniżej pierwszego progu brak koloru progu.</p>
     <div class="wrap"><table><thead><tr><th>Od [%]</th><th>Kolor</th><th></th></tr></thead><tbody>
       ${d.thresholds.map((t, i) => `<tr><td><input type="number" min="0" step="any" data-kind="num" data-path="day_night|thresholds|${i}|percent" value="${t.percent ?? ''}" aria-label="Próg procentowy ${i + 1}"></td>
@@ -618,6 +645,9 @@ $('save').addEventListener('click', async () => {
   $('save').disabled = true;
   try {
     const d = S.day_night;
+    if ($('day-night-max-kw').validity.badInput || (d.max_kw != null && (!Number.isFinite(d.max_kw) || d.max_kw <= 0))) {
+      throw new Error('Dzień i noc: moc maksymalna musi być dodatnią liczbą kW albo pozostać pusta.');
+    }
     if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.day_start) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(d.day_end) || d.day_start >= d.day_end) {
       throw new Error('Dzień i noc: podaj poprawne godziny, początek wcześniejszy niż koniec.');
     }
@@ -629,8 +659,9 @@ $('save').addEventListener('click', async () => {
         throw new Error(`Wskaźnik „${cell.label || regLabel(cell.key)}”: maksimum skali musi być większe od minimum.`);
       }
     }
-    const data = await post('save', { settings: S });
+    const data = await post('save', { settings: S, version });
     S = data.settings;
+    version = data.version;
     savedJson = JSON.stringify(S);
     if (!S.screens[current]) current = Object.keys(S.screens)[0] ?? null;
     renderAll();
@@ -673,6 +704,7 @@ $('pw-form').addEventListener('submit', async (e) => {
 
 function renderAll() {
   renderScreenList();
+  renderKiosk();
   renderEditor();
   renderColors();
   renderThresholds();

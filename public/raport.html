@@ -66,6 +66,7 @@
   <header>
     <h1>Raport energii</h1>
     <a href="./">← Na żywo</a>
+    <a href="statystyki.html">Statystyki</a>
   </header>
 
   <div class="controls">
@@ -185,6 +186,19 @@ function renderDayNight() {
     reduced_power_coverage: 'Część przedziałów ma niepełne pokrycie pomiarami mocy.',
     meter_identity_unknown: 'Brak identyfikatora licznika dla części pomiarów.',
     counter_boundary_times_estimated: 'Stany licznika przy granicach okresów są przybliżone.',
+    day_not_completed: 'Dzień nie został jeszcze zakończony.',
+    zero_actual_night_average: 'Rzeczywista średnia nocna wynosi zero; odchylenie jest niedostępne.',
+    tariff_boundary_checkpoint_missing: 'Brak punktu kontrolnego blisko granicy okresu.',
+    tariff_meter_identity_unknown: 'Brak identyfikatora licznika w punktach taryfowych.',
+    tariff_meter_changed: 'Licznik zmienił się w analizowanym okresie.',
+    tariff_counter_missing: 'Brak stanu licznika taryfowego.',
+    tariff_mapping_changed_or_unknown: 'Przypisanie taryf zmieniło się lub jest nieznane.',
+    tariff_counter_reset: 'Wykryto reset licznika taryfowego.',
+    tariff_boundary_times_approximate: 'Granice sum taryfowych są przybliżone.',
+    tariff_unobserved_resets_not_detectable: 'Resetów między punktami kontrolnymi nie zawsze można wykryć.',
+    tariff_checkpoint_gap: 'Przerwa między punktami taryfowymi przekracza 90 sekund.',
+    tariff_mapping_invalid: 'Nieprawidłowe przypisanie taryfy dziennej.',
+    tariff_day_not_completed: 'Sumy taryfowe będą dostępne po zakończeniu doby.',
   };
   const warnings = Array.isArray(d?.warnings) ? d.warnings.map((w) => `<li>${esc(warningText[w] || `Nieznane ostrzeżenie: ${w}`)}</li>`).join('') : '';
   if (!d || !d.available) {
@@ -194,12 +208,15 @@ function renderDayNight() {
   const number = (v, unit) => Number.isFinite(v) ? `${fmtNum(v)} ${unit}` : 'niedostępne';
   const signed = (v, unit) => Number.isFinite(v) ? `${v > 0 ? '+' : ''}${fmtNum(v)} ${unit}` : 'niedostępne';
   const settings = d.snapshot?.settings || {};
+  const tariff = settings.tariff_source === 'meter' ? `<h2>Energia według taryf licznika</h2>
+    <div class="comparison-grid"><div class="comparison-item"><div class="label">Taryfa dzienna</div><div class="value">${d.tariff_totals_approximate && Number.isFinite(d.tariff_day_kwh) ? '≈ ' : ''}${number(d.tariff_day_kwh, 'kWh')}</div></div><div class="comparison-item"><div class="label">Taryfa nocna łącznie</div><div class="value">${d.tariff_totals_approximate && Number.isFinite(d.tariff_night_kwh) ? '≈ ' : ''}${number(d.tariff_night_kwh, 'kWh')}</div></div></div>
+    <p class="hint">Sumy taryfowe dotyczą całej doby, są przybliżone i niezależne od prognozy. Łączna taryfa nocna nie pozwala rozdzielić energii na poranek i wieczór.</p>` : '';
   const difference = Number.isFinite(d.evening_forecast_kwh) && Number.isFinite(d.evening_actual_kwh) ? d.evening_actual_kwh - d.evening_forecast_kwh : null;
   const thresholds = Array.isArray(settings.thresholds) ? settings.thresholds : [];
   const threshold = Number.isFinite(d.deviation_percent) ? thresholds.reduce((best, t) =>
     t && Number.isFinite(t.percent) && t.percent <= Math.abs(d.deviation_percent) && (!best || t.percent > best.percent) ? t : best, null) : null;
   const color = typeof threshold?.color === 'string' && /^#[\da-f]{6}$/i.test(threshold.color) ? threshold.color : '';
-  section.innerHTML = `<h2>Porównanie dnia i nocy</h2>
+  section.innerHTML = `${tariff}<h2>Porównanie dnia i nocy</h2>
     <p class="hint">Okres dnia: ${esc(settings.day_start || 'niedostępne')} – ${esc(settings.day_end || 'niedostępne')}. Noc obejmuje poranek i wieczór tego dnia.</p>
     <div class="comparison-grid">
       <div class="comparison-item"><div class="label">Dzień</div><div class="value">${number(d.day_average_kw, 'kW')}</div><div class="sub">${number(d.day_actual_kwh, 'kWh')} / ${number(d.day_hours, 'h')} (dotychczas)</div></div>

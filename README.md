@@ -94,6 +94,40 @@ Raport pokazuje także rzeczywiste zużycie wieczorne oddzielnie od prognozy. Us
 zapamiętywane dla bieżącego dnia do końca okresu dziennego; wcześniejszych prognoz nie da się odtworzyć.
 Braki odczytów i przedziały przekraczające granice dnia lub nocy mogą uniemożliwić obliczenie wyniku.
 
+Widok `/statystyki.html` pokazuje historię energii, porównanie dnia i nocy oraz moc maksymalną
+z liczbą przekroczonych okresów. Deklarowaną moc w kW ustawia się w panelu „Dzień i noc”.
+Porównanie historyczne używa wskazanego bieżącego limitu, a nie odtwarza dawnych limitów.
+
+### Taryfy licznika i granice okresów
+
+W panelu „Dzień i noc” można wybrać źródło taryf: harmonogram albo licznik oraz wskazać,
+czy taryfa dzienna odpowiada rejestrowi T1 czy T2. Ustawienia są zapisywane w obrazie danego dnia.
+Przypisanie i rzeczywisty harmonogram przełączania taryf w liczniku muszą być zgodne z konfiguracją
+poza aplikacją: aplikacja nie programuje ani nie weryfikuje taryf licznika. Godziny początku i końca
+dnia określają granice poranka, dnia i wieczoru w porównaniu; nie wymuszają przełączania taryf.
+
+Przy źródle „licznik” raport i statystyki pokazują po zakończeniu doby sumy energii pobranej w taryfie
+dziennej i nocnej. Łączna energia taryfy nocnej nie pozwala ustalić osobno energii porannej i wieczornej
+i nie jest prognozą. Porównanie z prognozą wieczoru pozostaje osobne. Energia zużywana w nocy,
+również przez urządzenia pracujące bez przerwy, wpływa na wyniki i średnią moc nocną.
+
+Poller zapisuje punkty kontrolne T1 i T2 co 30 sekund, jeśli dostępne są odczyty. Dla całodobowych sum
+taryfowych do każdej granicy doby wybierany jest punkt oddalony maksymalnie o 60 sekund. Wszystkie takie
+sumy i czasy ich granic są traktowane jako przybliżone, także gdy punkt wypada dokładnie na granicy;
+wynik może obejmować energię sprzed lub po granicy. Przerwa między punktami ponad 90 sekund powoduje
+ostrzeżenie. Brak punktów przy granicach, zmiana licznika lub przypisania,
+brak rejestrów i wykryty reset mogą uniemożliwić obliczenia; resetu między punktami nie zawsze da się
+wykryć. Punkty taryfowe służą wyłącznie do sum całodobowych, nie odtwarzają energii ani średnich mocy
+poszczególnych segmentów poranka, dnia i wieczoru. Porównanie segmentów wymaga zapisanych przedziałów.
+Punkty powstają tylko na przyszłość od uruchomienia zapisu: dawnych dat ani luk bez odpowiednich
+odczytów i zapisanych ustawień nie da się wiarygodnie odtworzyć.
+
+## Kiosk i telefon
+
+Na minikomputerze otwórz `/kiosk`; ekran wyświetlany pod tym adresem można wybrać w panelu
+„Ekrany” z telefonu w tej samej sieci. Adresy `/d/<nazwa>` pozostają niezależne od wyboru kiosku.
+Instrukcja uruchomienia Chromium i zabezpieczenia sieci znajduje się w `KIOSK.md`.
+
 Wartości wyliczane (do ekranów, progów i powiadomień jak zwykłe wartości): `demand_current` (średnia bieżącego okresu),
 `demand_forecast` (prognoza na koniec okresu), `demand_previous`, `demand_peak_day`, `demand_peak_month`,
 `energy_import_today`, `energy_export_today`, `energy_import_month`, `energy_export_month`.
