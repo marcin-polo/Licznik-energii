@@ -44,12 +44,24 @@ The script:
 - installs `licznik-web.service` (PHP on port 8080) and `licznik-poller.service`,
 - creates the unprivileged `kiosk` user and enables LightDM autologin to Openbox,
 - starts Chromium in kiosk mode on `http://127.0.0.1:8080/kiosk`,
-- shows the machine IP on tty1 for 3 seconds before LightDM switches to tty7.
+- shows the machine IP on tty1 for 3 seconds before LightDM switches to tty7,
+- writes its output to `/var/log/setup-kiosk.log` and finishes with a health
+  check of the web service and `/api.php` (a failed check exits non-zero).
 
 Override defaults with environment variables, for example:
 
 ```sh
 sudo REPO_DIR=/opt/Licznik-energii KIOSK_USER=kiosk bash deploy/setup-kiosk.sh
+```
+
+Meter settings and the application timezone can be supplied on the first run.
+They are written to `/etc/licznik-energii.env` only when that file does not
+exist yet; later changes belong in the file itself. Set `AUTO_REBOOT=1` to
+reboot automatically after a successful setup:
+
+```sh
+sudo METER_TYPE=orno_we517 METER_HOST=192.168.5.10 METER_PORT=502 \
+  METER_SLAVE=1 TZ=Europe/Warsaw AUTO_REBOOT=1 bash deploy/setup-kiosk.sh
 ```
 
 After reboot, open `http://SERVER_IP:8080/admin.php` from the phone, change the

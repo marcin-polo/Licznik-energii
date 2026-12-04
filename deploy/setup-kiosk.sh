@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 # Run as root on Debian 13 (trixie), freshly installed machine (kiosk + Licznik-energii app).
 # Usage (from a clone of this repository):
@@ -9,19 +9,42 @@ set -euo pipefail
 # The script clones/updates the application from git automatically:
 #   REPO_URL=https://github.com/marcin-polo/Licznik-energii.git
 #   REPO_BRANCH=main
-# You can override them, e.g.:
-#   REPO_DIR=/opt/Licznik-energii REPO_BRANCH=main sudo -E bash setup-kiosk.sh
+# Optional environment overrides:
+#   REPO_DIR, KIOSK_USER, LOG_FILE
+#   METER_TYPE, METER_HOST, METER_PORT, METER_SLAVE
+#   POLL_INTERVAL, MODBUS_TIMEOUT, DEMAND_MINUTES, TZ
+#   AUTO_REBOOT=1   reboot automatically after a successful setup
+# Example:
+#   sudo METER_HOST=192.168.5.10 AUTO_REBOOT=1 bash deploy/setup-kiosk.sh
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   echo "ERROR: run as root (sudo)." >&2
   exit 1
 fi
 
+LOG_FILE="${LOG_FILE:-/var/log/setup-kiosk.log}"
+mkdir -p "$(dirname "$LOG_FILE")"
+touch "$LOG_FILE"
+exec > >(tee -a "$LOG_FILE") 2>&1
+trap 'rc=$?; echo "ERROR: setup-kiosk failed (exit $rc). See $LOG_FILE" >&2' ERR
+
+echo
+echo "===== $(date -Is) setup-kiosk start ====="
+
 REPO_URL="${REPO_URL:-https://github.com/marcin-polo/Licznik-energii.git}"
 REPO_BRANCH="${REPO_BRANCH:-main}"
 REPO_DIR="${REPO_DIR:-/home/marcin/Licznik-energii}"
 KIOSK_USER="${KIOSK_USER:-kiosk}"
 ENV_FILE="/etc/licznik-energii.env"
+AUTO_REBOOT="${AUTO_REBOOT:-0}"
+APP_TZ="${TZ:-Europe/Warsaw}"
+METER_TYPE="${METER_TYPE:-orno_we517}"
+METER_HOST="${METER_HOST:-192.168.5.10}"
+METER_PORT="${METER_PORT:-502}"
+METER_SLAVE="${METER_SLAVE:-1}"
+POLL_INTERVAL="${POLL_INTERVAL:-1}"
+MODBUS_TIMEOUT="${MODBUS_TIMEOUT:-2.0}"
+DEMAND_MINUTES="${DEMAND_MINUTES:-15}"
 
 echo "==> [1/8] apt update + packages"
 export DEBIAN_FRONTEND=noninteractive
@@ -64,19 +87,19 @@ fi
 echo "==> [3/8] /etc/licznik-energii.env"
 if [[ ! -f "$ENV_FILE" ]]; then
   cat > "$ENV_FILE" <<EOF
-TZ=Europe/Warsaw
+TZ=$APP_TZ
 STATE_FILE=$REPO_DIR/data/state.json
 DB_FILE=$REPO_DIR/data/energy.sqlite
 CONFIG_DIR=$REPO_DIR/config
 
 # Meter (can be overridden later in /admin.php)
-METER_TYPE=orno_we517
-METER_HOST=192.168.5.10
-METER_PORT=502
-METER_SLAVE=1
-POLL_INTERVAL=1
-MODBUS_TIMEOUT=2.0
-DEMAND_MINUTES=15
+METER_TYPE=$METER_TYPE
+METER_HOST=$METER_HOST
+METER_PORT=$METER_PORT
+METER_SLAVE=$METER_SLAVE
+POLL_INTERVAL=$POLL_INTERVAL
+MODBUS_TIMEOUT=$MODBUS_TIMEOUT
+DEMAND_MINUTES=$DEMAND_MINUTES
 EOF
   echo "Created $ENV_FILE (edit if needed: nano $ENV_FILE)"
 else
@@ -311,16 +334,67 @@ chown -R "$KIOSK_USER:$KIOSK_USER" "$KIOSK_HOME/.config"
 
 systemctl set-default graphical.target || true
 
-echo "==> [8/8] start services now (web/poller)"
+echo "==> [8/8] start services and check health"
 systemctl restart licznik-web.service || systemctl start licznik-web.service || true
 systemctl restart licznik-poller.service || systemctl start licznik-poller.service || true
 
+HEALTH_FAIL=0
+if systemctl is-active --quiet licznik-web.service; then
+  echo "licznik-web.service: active"
+else
+  echo "ERROR: licznik-web.service is not active" >&2
+  HEALTH_FAIL=1
+fi
+
+API_OK=0
+for i in $(seq 1 15); do
+  if curl -fsS --max-time 2 http://127.0.0.1:8080/api.php >/dev/null 2>&1; then
+    API_OK=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$API_OK" -eq 1 ]]; then
+  echo "web API: OK (http://127.0.0.1:8080/api.php)"
+else
+  echo "ERROR: web API is not responding" >&2
+  HEALTH_FAIL=1
+fi
+
+if systemctl is-active --quiet licznik-poller.service; then
+  echo "licznik-poller.service: active"
+else
+  echo "WARN: licznik-poller.service is not active yet (check meter/network)." >&2
+fi
+
+if systemctl is-enabled --quiet kiosk-show-ip.service; then
+  echo "kiosk-show-ip.service: enabled"
+else
+  echo "WARN: kiosk-show-ip.service is not enabled." >&2
+fi
+
+if [[ "$HEALTH_FAIL" -ne 0 ]]; then
+  echo ""
+  echo "=== FAILED health check; see $LOG_FILE ===" >&2
+  exit 1
+fi
+
 echo ""
 echo "=== DONE ==="
+echo "Log: $LOG_FILE"
 echo "1) Repo: $REPO_DIR (branch: $REPO_BRANCH)"
-echo "2) Edit meter/network if needed: $ENV_FILE"
-echo "3) Check services: systemctl status licznik-web.service licznik-poller.service --no-pager"
-echo "4) Test web: curl -s http://127.0.0.1:8080/api.php | head -c 120; echo"
-echo "5) Reboot: reboot"
+echo "2) Meter: $METER_TYPE @ $METER_HOST:$METER_PORT (slave $METER_SLAVE)"
+echo "3) Edit meter/network if needed: $ENV_FILE"
+echo "4) Check services: systemctl status licznik-web.service licznik-poller.service --no-pager"
+echo "5) Test web: curl -s http://127.0.0.1:8080/api.php | head -c 120; echo"
 echo "After reboot: kiosk user should autologin to Openbox and open Chromium to http://127.0.0.1:8080/kiosk"
 echo "The IP is shown on tty1 for 3 seconds, then LightDM switches to tty7."
+
+if [[ "$AUTO_REBOOT" == "1" ]]; then
+  echo "AUTO_REBOOT=1: rebooting now"
+  sync
+  sleep 1
+  systemctl reboot
+else
+  echo "6) Reboot: reboot"
+fi
