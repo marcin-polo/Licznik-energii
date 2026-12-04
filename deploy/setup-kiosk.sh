@@ -120,6 +120,8 @@ cat > /usr/local/bin/kiosk-start.sh <<'SH'
 #!/bin/sh
 set -eu
 
+export PATH="/usr/sbin:/sbin:$PATH"
+
 ip_addr() {
   # Prefer the interface that carries the default route, so we do not pick
   # docker0/virbr0 or some other unrelated address.
@@ -153,10 +155,22 @@ else
   exit 1
 fi
 
-IP="$(ip_addr || true)"
+# The API on 127.0.0.1 can be ready before DHCP finishes. Wait for a usable
+# address so the app can show it in the corner badge.
+IP=""
+for i in $(seq 1 30); do
+  IP="$(ip_addr || true)"
+  if [ -n "$IP" ]; then
+    break
+  fi
+  sleep 1
+done
+
 KIOSK_URL="http://127.0.0.1:8080/kiosk"
 if [ -n "$IP" ]; then
   KIOSK_URL="$KIOSK_URL?ip=$IP"
+else
+  echo "kiosk-start: no IPv4 address yet; starting without the IP badge" >&2
 fi
 
 exec "$BROWSER" \
