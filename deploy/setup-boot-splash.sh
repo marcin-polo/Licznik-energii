@@ -23,6 +23,8 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   exit 1
 fi
 
+export PATH="/usr/sbin:/sbin:$PATH"
+
 LOG_FILE="${LOG_FILE:-/var/log/setup-boot-splash.log}"
 mkdir -p "$(dirname "$LOG_FILE")"
 touch "$LOG_FILE"
