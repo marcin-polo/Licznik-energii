@@ -2,7 +2,8 @@
 set -Eeuo pipefail
 
 # Quiet Debian boot: hide the GRUB menu, silence kernel messages and show a
-# Plymouth splash/theme until the kiosk IP screen takes over.
+# Plymouth splash/theme until LightDM starts. The kiosk app then shows the
+# machine IP in its corner badge for the first 15 seconds.
 #
 # Run after deploy/setup-kiosk.sh, as root:
 #   sudo bash deploy/setup-boot-splash.sh
@@ -14,9 +15,7 @@ set -Eeuo pipefail
 #   AUTO_REBOOT=1               reboot after a successful run
 #   LOG_FILE=/var/log/setup-boot-splash.log
 #
-# The script also installs a kiosk-show-ip.service drop-in that stops Plymouth
-# before the IP is printed, so the boot sequence is:
-#   Plymouth splash/logo -> IP on tty1 -> LightDM -> Chromium kiosk
+# Boot sequence: Plymouth splash/logo -> LightDM -> kiosk app (IP badge).
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   echo "ERROR: run as root (sudo)." >&2
@@ -124,8 +123,11 @@ fi
 echo "GRUB_CMDLINE_LINUX_DEFAULT=\"$new_cmdline\""
 update-grub
 
-echo "==> [4/4] stop Plymouth before the IP screen"
-cat > /usr/local/bin/stop-boot-splash.sh <<'SH'
+echo "==> [4/4] Plymouth/LightDM handoff"
+if systemctl cat kiosk-show-ip.service >/dev/null 2>&1; then
+  # Backward compatibility: older installs printed IP on tty1 and need Plymouth
+  # stopped before that unit writes to the console.
+  cat > /usr/local/bin/stop-boot-splash.sh <<'SH'
 #!/bin/sh
 set -eu
 
@@ -143,10 +145,10 @@ for i in $(seq 1 50); do
 done
 exit 0
 SH
-chmod 0755 /usr/local/bin/stop-boot-splash.sh
+  chmod 0755 /usr/local/bin/stop-boot-splash.sh
 
-install -d -m 0755 /etc/systemd/system/kiosk-show-ip.service.d
-cat > /etc/systemd/system/kiosk-show-ip.service.d/10-plymouth.conf <<'UNIT'
+  install -d -m 0755 /etc/systemd/system/kiosk-show-ip.service.d
+  cat > /etc/systemd/system/kiosk-show-ip.service.d/10-plymouth.conf <<'UNIT'
 [Unit]
 After=plymouth-start.service
 Before=plymouth-quit.service
@@ -154,12 +156,10 @@ Before=plymouth-quit.service
 [Service]
 ExecStartPre=/usr/local/bin/stop-boot-splash.sh
 UNIT
-systemctl daemon-reload
-
-if systemctl is-enabled --quiet kiosk-show-ip.service; then
-  echo "kiosk-show-ip.service: enabled"
+  systemctl daemon-reload
+  echo "kiosk-show-ip.service: drop-in installed"
 else
-  echo "WARN: kiosk-show-ip.service is not enabled; run deploy/setup-kiosk.sh first." >&2
+  echo "No kiosk-show-ip.service: LightDM stops Plymouth, then the kiosk app shows IP."
 fi
 
 echo ""
@@ -168,7 +168,7 @@ echo "Log: $LOG_FILE"
 echo "Theme: $actual_theme"
 echo "Kernel cmdline: $new_cmdline"
 echo "GRUB backup: $backup"
-echo "After reboot: Plymouth splash/logo -> IP on tty1 -> kiosk"
+echo "After reboot: Plymouth splash/logo -> LightDM -> kiosk app (IP badge)"
 if [[ "$AUTO_REBOOT" == "1" ]]; then
   echo "AUTO_REBOOT=1: rebooting now"
   sync

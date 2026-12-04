@@ -9,6 +9,10 @@ set -Eeuo pipefail
 # The script clones/updates the application from git automatically:
 #   REPO_URL=https://github.com/marcin-polo/Licznik-energii.git
 #   REPO_BRANCH=main
+#
+# The kiosk app shows the machine IP in the top-right corner for the first
+# 15 seconds. tty2 remains an emergency console with the IP in its login banner.
+#
 # Optional environment overrides:
 #   REPO_DIR, KIOSK_USER, LOG_FILE
 #   METER_TYPE, METER_HOST, METER_PORT, METER_SLAVE
@@ -112,19 +116,9 @@ chown -R root:root "$REPO_DIR" || true
 chmod 775 "$REPO_DIR/data" "$REPO_DIR/config" || true
 
 echo "==> [5/8] install scripts to /usr/local/bin and systemd units"
-cat > /usr/local/bin/show-ip-then-wait.sh <<'SH'
+cat > /usr/local/bin/kiosk-start.sh <<'SH'
 #!/bin/sh
 set -eu
-
-TTYDEV="/dev/tty1"
-export TERM=linux
-
-# Make sure tty1 is the visible VT while we print.
-chvt 1 2>/dev/null || true
-
-clear_screen() {
-  printf '\033[H\033[2J' >"$TTYDEV" 2>/dev/null || true
-}
 
 ip_addr() {
   # Prefer the interface that carries the default route, so we do not pick
@@ -136,58 +130,6 @@ ip_addr() {
     ip -4 addr show scope global 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1
   fi
 }
-
-print_waiting() {
-  clear_screen
-  {
-    echo "========================================"
-    echo "  Licznik energii - kiosk"
-    echo "========================================"
-    echo ""
-    echo "  Czekam na adres IP..."
-    echo "========================================"
-  } >"$TTYDEV" 2>/dev/null || true
-}
-
-print_ready() {
-  clear_screen
-  {
-    echo "========================================"
-    echo "  Licznik energii - kiosk"
-    echo "========================================"
-    echo ""
-    if [ -n "${IP:-}" ]; then
-      echo "  Adres IP: $IP"
-      echo "  Panel/admin: http://${IP}:8080/admin.php"
-      echo "  Kiosk:       http://${IP}:8080/kiosk"
-    else
-      echo "  Brak adresu IP (sprawdz siec)"
-    fi
-    echo ""
-    echo "  Uruchamiam kiosk za 3 sekundy..."
-    echo "========================================"
-  } >"$TTYDEV" 2>/dev/null || true
-}
-
-print_waiting
-
-IP=""
-for i in $(seq 1 30); do
-  IP="$(ip_addr || true)"
-  if [ -n "$IP" ]; then
-    break
-  fi
-  sleep 1
-done
-
-print_ready
-sleep 3
-SH
-chmod 0755 /usr/local/bin/show-ip-then-wait.sh
-
-cat > /usr/local/bin/kiosk-start.sh <<'SH'
-#!/bin/sh
-set -eu
 
 if command -v xset >/dev/null 2>&1; then
   xset s off 2>/dev/null || true
@@ -211,6 +153,12 @@ else
   exit 1
 fi
 
+IP="$(ip_addr || true)"
+KIOSK_URL="http://127.0.0.1:8080/kiosk"
+if [ -n "$IP" ]; then
+  KIOSK_URL="$KIOSK_URL?ip=$IP"
+fi
+
 exec "$BROWSER" \
   --kiosk \
   --no-first-run \
@@ -220,34 +168,28 @@ exec "$BROWSER" \
   --check-for-update-interval=31536000 \
   --password-store=basic \
   --autoplay-policy=no-user-gesture-required \
-  "http://127.0.0.1:8080/kiosk"
+  "$KIOSK_URL"
 SH
 chmod 0755 /usr/local/bin/kiosk-start.sh
 
-# Important: Before=display-manager.service is what makes the IP visible.
-# Without it systemd starts LightDM in parallel and it switches to tty7 almost
-# immediately, hiding the text printed on tty1.
-cat > /etc/systemd/system/kiosk-show-ip.service <<'UNIT'
-[Unit]
-Description=Show IP on tty1 for 3 seconds before kiosk
-After=network-online.target
-Wants=network-online.target
-Before=display-manager.service getty@tty1.service
-Conflicts=getty@tty1.service
-ConditionPathExists=/dev/tty1
+# The old tty1 IP screen is replaced by the badge in the kiosk app.
+systemctl disable --now kiosk-show-ip.service 2>/dev/null || true
+rm -f /etc/systemd/system/kiosk-show-ip.service /usr/local/bin/show-ip-then-wait.sh
+rm -rf /etc/systemd/system/kiosk-show-ip.service.d
 
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/show-ip-then-wait.sh
-StandardOutput=tty
-StandardError=tty
-TTYPath=/dev/tty1
-TTYReset=yes
-TTYVTDisallocate=no
+# tty2 is an emergency console. Its login banner shows the current IPv4
+# address via agetty's \4 escape, so the address is available even if Chromium
+# or the app fails.
+install -d -m 0755 /etc/issue.d
+cat > /etc/issue.d/50-licznik-ip.issue <<'EOF'
+Licznik energii - kiosk
+Adres IP: \4
+Panel: http://\4:8080/admin.php
+Kiosk: http://\4:8080/kiosk
 
-[Install]
-WantedBy=multi-user.target
-UNIT
+EOF
+systemctl enable getty@tty2.service 2>/dev/null || true
+systemctl start getty@tty2.service 2>/dev/null || true
 
 cat > /etc/systemd/system/licznik-web.service <<UNIT
 [Unit]
@@ -291,8 +233,7 @@ UNIT
 
 systemctl daemon-reload
 systemctl enable licznik-web.service licznik-poller.service
-systemctl enable kiosk-show-ip.service
-# The kiosk does not need a login prompt on tty1; it would overwrite the IP.
+# The kiosk does not need a login prompt on tty1; tty2 is the emergency console.
 systemctl disable --now getty@tty1.service 2>/dev/null || true
 
 echo "==> [6/8] user $KIOSK_USER"
@@ -367,10 +308,10 @@ else
   echo "WARN: licznik-poller.service is not active yet (check meter/network)." >&2
 fi
 
-if systemctl is-enabled --quiet kiosk-show-ip.service; then
-  echo "kiosk-show-ip.service: enabled"
+if systemctl is-enabled --quiet getty@tty2.service; then
+  echo "getty@tty2.service: enabled (emergency console, IP in login banner)"
 else
-  echo "WARN: kiosk-show-ip.service is not enabled." >&2
+  echo "WARN: getty@tty2.service is not enabled." >&2
 fi
 
 if [[ "$HEALTH_FAIL" -ne 0 ]]; then
@@ -387,8 +328,8 @@ echo "2) Meter: $METER_TYPE @ $METER_HOST:$METER_PORT (slave $METER_SLAVE)"
 echo "3) Edit meter/network if needed: $ENV_FILE"
 echo "4) Check services: systemctl status licznik-web.service licznik-poller.service --no-pager"
 echo "5) Test web: curl -s http://127.0.0.1:8080/api.php | head -c 120; echo"
-echo "After reboot: kiosk user should autologin to Openbox and open Chromium to http://127.0.0.1:8080/kiosk"
-echo "The IP is shown on tty1 for 3 seconds, then LightDM switches to tty7."
+echo "After reboot: the kiosk app opens and shows the IP in the corner for 15 seconds."
+echo "Emergency console: Ctrl+Alt+F2 (tty2, IP in the login banner)."
 
 if [[ "$AUTO_REBOOT" == "1" ]]; then
   echo "AUTO_REBOOT=1: rebooting now"

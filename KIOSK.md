@@ -43,8 +43,11 @@ The script:
   `config/` outside git,
 - installs `licznik-web.service` (PHP on port 8080) and `licznik-poller.service`,
 - creates the unprivileged `kiosk` user and enables LightDM autologin to Openbox,
-- starts Chromium in kiosk mode on `http://127.0.0.1:8080/kiosk`,
-- shows the machine IP on tty1 for 3 seconds before LightDM switches to tty7,
+- starts Chromium in kiosk mode on `http://127.0.0.1:8080/kiosk?ip=...`; the
+  `/kiosk` page shows the machine IP in the top-right corner for the first 15
+  seconds while the dashboard works normally,
+- keeps tty2 as an emergency console; its login banner shows the current IPv4
+  address (and the admin/kiosk URLs),
 - writes its output to `/var/log/setup-kiosk.log` and finishes with a health
   check of the web service and `/api.php` (a failed check exits non-zero).
 
@@ -65,10 +68,11 @@ sudo METER_TYPE=orno_we517 METER_HOST=192.168.5.10 METER_PORT=502 \
 ```
 
 After reboot, open `http://SERVER_IP:8080/admin.php` from the phone, change the
-default password and select the kiosk screen as described above. If the IP is
-not visible on the monitor, check the VM/host console rather than the kiosk
-session; increase the `sleep 3` in `/usr/local/bin/show-ip-then-wait.sh` (and in
-the matching block in `deploy/setup-kiosk.sh`) to display it longer.
+default password and select the kiosk screen as described above. The kiosk opens
+with a small IP badge in the top-right corner for 15 seconds; the dashboard is
+usable immediately. If the badge is missing, check that
+`/usr/local/bin/kiosk-start.sh` passed `?ip=...` and use Ctrl+Alt+F2 to read the
+current address from the tty2 login banner.
 
 Use the manual "Mini PC" steps below when the application runs on a different
 machine or the display uses another desktop/session.
@@ -76,8 +80,8 @@ machine or the display uses another desktop/session.
 ## Quiet boot with a Plymouth splash (optional)
 
 After the all-in-one install, `deploy/setup-boot-splash.sh` can hide the normal
-boot messages and show a Plymouth splash (spinner by default) until the IP
-screen appears:
+boot messages and show a Plymouth splash (spinner by default) until LightDM
+starts and the kiosk app appears:
 
 ```sh
 sudo bash deploy/setup-boot-splash.sh
@@ -92,8 +96,11 @@ vt.global_cursor_default=0 systemd.show_status=0` on the kernel command line.
 Other kernel parameters are preserved. It backs up `/etc/default/grub` before
 editing and runs `update-grub`.
 
-A drop-in for `kiosk-show-ip.service` stops Plymouth before the IP is printed,
-so the sequence is: splash/logo -> IP on tty1 -> LightDM -> kiosk.
+Debian's LightDM stops Plymouth during startup. On older installs that still
+have `kiosk-show-ip.service`, the script also installs a drop-in that stops
+Plymouth before the tty1 IP screen. Current installs use the app badge instead,
+so the sequence is: splash/logo -> LightDM -> kiosk -> dashboard. The IP badge
+is visible in the top-right corner for the first 15 seconds.
 
 Choose another theme with `PLYMOUTH_THEME` (list them with
 `plymouth-set-default-theme -l`) and optionally reboot automatically:

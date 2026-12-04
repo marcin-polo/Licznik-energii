@@ -34,12 +34,17 @@
   body.stale #status { color: #ef4444; }
   #msg { display: none; position: fixed; inset: 0; align-items: center; justify-content: center; text-align: center; padding: 24px; color: #aaa; font-size: 20px; background: #000; }
   #msg a { color: #fff; }
+  #ip-badge { position: fixed; top: 10px; right: 12px; z-index: 1000; display: inline-flex; align-items: baseline; gap: .45em; max-width: 60vw; padding: .35em .65em; border: 1px solid #333; border-radius: .45em; background: rgba(0, 0, 0, .78); color: #9a9a9a; font-size: clamp(12px, 1.8vmin, 20px); font-variant-numeric: tabular-nums; pointer-events: none; opacity: 1; transition: opacity .6s ease; }
+  #ip-badge[hidden] { display: none; }
+  #ip-badge .addr { color: #fff; font-weight: 600; }
+  #ip-badge.hide { opacity: 0; }
 </style>
 </head>
 <body>
 <div id="screen"></div>
 <footer><span id="title"></span><span><span class="dot" id="dot"></span><span id="status">łączenie…</span></span></footer>
 <div id="msg"></div>
+<div id="ip-badge" hidden><span>IP</span><span class="addr"></span></div>
 
 <script src="../common.js"></script>
 <script>
@@ -50,6 +55,24 @@ const params = new URLSearchParams(location.search);
 const name = decodeURIComponent((location.pathname.match(/\/d\/([^/]+)/) || [])[1] || '');
 const kiosk = /^\/kiosk\/?$/.test(location.pathname);
 const CHART_THEME = { grid: '#222', text: '#777' };
+const IP_BADGE_MS = 15000;
+
+// Kiosk: pokaż adres IP w rogu tylko przez pierwsze 15 s. Ekran danych działa
+// normalnie od razu; nakładka nie blokuje pollingu ani renderowania.
+if (kiosk) {
+  const queryIp = (params.get('ip') || '').trim();
+  const hostIp = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/i.test(location.hostname) ? '' : location.hostname;
+  const ip = queryIp || hostIp;
+  if (ip) {
+    const badge = $('ip-badge');
+    badge.querySelector('.addr').textContent = ip;
+    badge.hidden = false;
+    setTimeout(() => {
+      badge.classList.add('hide');
+      setTimeout(() => { badge.hidden = true; }, 700);
+    }, IP_BADGE_MS);
+  }
+}
 
 const history = new MeterHistory();
 const levelOf = MeterUI.levelTracker();
