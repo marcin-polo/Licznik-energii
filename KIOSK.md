@@ -77,6 +77,35 @@ current address from the tty2 login banner.
 Use the manual "Mini PC" steps below when the application runs on a different
 machine or the display uses another desktop/session.
 
+## Updating an existing all-in-one installation
+
+Check the actual checkout path and service names first. For the default setup:
+
+```sh
+sudo systemctl show licznik-web.service licznik-poller.service -p WorkingDirectory -p EnvironmentFiles
+sudo git -C /home/marcin/Licznik-energii status --short --branch
+sudo git -C /home/marcin/Licznik-energii remote -v
+```
+
+Back up the actual `config/`, `data/` and environment file before updating;
+they may contain credentials. Stop the services before copying the SQLite data
+directory to include a consistent database and WAL. Do not delete the checkout:
+Git does not contain the local settings or energy history.
+
+After confirming the paths and resolving any local changes, update and restart:
+
+```sh
+sudo systemctl stop licznik-poller.service licznik-web.service
+sudo git -C /home/marcin/Licznik-energii pull --ff-only origin main
+sudo systemctl start licznik-web.service licznik-poller.service
+sudo systemctl status licznik-web.service licznik-poller.service --no-pager
+```
+
+If the pull fails, inspect the error and start the services again; do not reset
+or clean the checkout. Refresh Chromium after a successful update. The screen
+`/d/dzien-noc` is added to existing settings without replacing other screens;
+choose it under "Ekran kiosku" and save to display it on `/kiosk`.
+
 ## Quiet boot with a Plymouth splash (optional)
 
 After the all-in-one install, `deploy/setup-boot-splash.sh` can hide the normal

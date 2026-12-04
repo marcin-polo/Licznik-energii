@@ -126,6 +126,8 @@ odczytów i zapisanych ustawień nie da się wiarygodnie odtworzyć.
 
 Na minikomputerze otwórz `/kiosk`; ekran wyświetlany pod tym adresem można wybrać w panelu
 „Ekrany” z telefonu w tej samej sieci. Adresy `/d/<nazwa>` pozostają niezależne od wyboru kiosku.
+Gotowy ekran mocy i bilansu dnia / nocy jest dostępny pod `/d/dzien-noc`; istniejące ustawienia
+są zachowywane, a ekran można edytować albo usunąć w panelu.
 Instrukcja uruchomienia Chromium i zabezpieczenia sieci znajduje się w `KIOSK.md`.
 Gdy aplikacja i kiosk działają na jednej maszynie Debian, instalację automatyzuje
 `deploy/setup-kiosk.sh` (opis w `KIOSK.md`). Opcjonalnie `deploy/setup-boot-splash.sh`

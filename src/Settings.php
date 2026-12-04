@@ -36,7 +36,7 @@ final class Settings
         if (!is_array($data)) {
             throw new RuntimeException('config/settings.json: nieprawidłowy JSON (' . json_last_error_msg() . ')');
         }
-        return self::sanitize($data);
+        return self::migrate(self::sanitize($data));
     }
 
     public static function version(array $settings): string
@@ -51,9 +51,17 @@ final class Settings
             throw new RuntimeException('Nie można zablokować ustawień');
         }
         try {
-            if (!hash_equals(self::version(self::load()), $version)) {
+            $current = self::load();
+            if (!hash_equals(self::version($current), $version)) {
                 throw new DomainException('Ustawienia zmieniły się w innej sesji. Odśwież panel przed zapisem.');
             }
+            if (($input['day_night_screen_migrated'] ?? false) !== true
+                && !array_key_exists('dzien-noc', (array) ($input['screens'] ?? []))
+                && isset($current['screens']['dzien-noc'])) {
+                $input['screens'] = (array) ($input['screens'] ?? []);
+                $input['screens']['dzien-noc'] = $current['screens']['dzien-noc'];
+            }
+            $input['day_night_screen_migrated'] = true;
             $settings = self::sanitize($input);
             self::writeAtomic(self::dir() . '/settings.json', json_encode($settings, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION) . "\n");
             return $settings;
@@ -175,8 +183,48 @@ final class Settings
 
         $kiosk = $in['kiosk_screen'] ?? null;
         $kiosk = is_string($kiosk) && isset($screens[$kiosk]) ? $kiosk : null;
-        return ['connection' => $connection, 'poll_interval' => $interval, 'colors' => $colors, 'thresholds' => $thresholds, 'screens' => $screens, 'kiosk_screen' => $kiosk, 'day_night' => $dayNight,
+        $out = ['connection' => $connection, 'poll_interval' => $interval, 'colors' => $colors, 'thresholds' => $thresholds, 'screens' => $screens, 'kiosk_screen' => $kiosk, 'day_night' => $dayNight,
             'notifications' => self::notifications((array) ($in['notifications'] ?? []))];
+        if (($in['day_night_screen_migrated'] ?? false) === true) {
+            $out['day_night_screen_migrated'] = true;
+        }
+        return $out;
+    }
+
+    private static function migrate(array $settings): array
+    {
+        if (!empty($settings['day_night_screen_migrated'])) {
+            return $settings;
+        }
+        if (!isset($settings['screens']['dzien-noc'])) {
+            $min = 0.0;
+            $alarm = $settings['thresholds']['power_active_total']['alarm'] ?? null;
+            $max = is_numeric($alarm) && is_finite((float) $alarm * 1.1) && (float) $alarm > 0 ? (float) $alarm * 1.1 : 10000.0;
+            foreach ($settings['screens']['moc']['rows'] ?? [] as $row) {
+                foreach ($row['cells'] as $cell) {
+                    if ($cell['type'] === 'gauge' && $cell['key'] === 'power_active_total') {
+                        $min = $cell['min'];
+                        $max = $cell['max'];
+                        break 2;
+                    }
+                }
+            }
+            $value = fn (string $key, string $label) => ['type' => 'value', 'key' => $key, 'label' => $label, 'bar' => false];
+            $settings['screens']['dzien-noc'] = ['title' => 'Moc i bilans dnia / nocy', 'rows' => [
+                ['height' => 3, 'cells' => [['type' => 'gauge', 'key' => 'power_active_total', 'label' => 'Moc czynna', 'kw' => true, 'min' => $min, 'max' => $max]]],
+                ['height' => 1, 'cells' => [
+                    $value('morning_actual_kwh', 'Noc: północ - początek dnia'),
+                    $value('day_actual_kwh', 'Energia dnia'),
+                    $value('deviation_percent', 'Odchylenie godzinowe: dzień / noc'),
+                ]],
+                ['height' => 1, 'cells' => [
+                    $value('evening_forecast_kwh', 'Noc wieczorem: prognoza'),
+                    $value('evening_actual_kwh', 'Noc wieczorem: rzeczywista'),
+                ]],
+            ]];
+        }
+        $settings['day_night_screen_migrated'] = true;
+        return self::sanitize($settings);
     }
 
     public static function dayNightError(array $d): ?string
@@ -360,7 +408,7 @@ final class Settings
         $current = ['warning' => 16, 'alarm' => 20];
         $voltage = ['warning_low' => 215, 'alarm_low' => 207, 'warning' => 245, 'alarm' => 253]; // PN-EN 50160: 230 V ±10%
 
-        return self::sanitize([
+        return self::migrate(self::sanitize([
             'colors' => self::DEFAULT_COLORS,
             'thresholds' => [
                 'power_active_total' => ['warning' => 6000, 'alarm' => 9000, 'hysteresis' => 200, 'export' => true],
@@ -391,6 +439,6 @@ final class Settings
                 'napiecia' => ['title' => 'Napięcia', 'rows' => [['cells' => $phases('voltage')]]],
                 'prady' => ['title' => 'Prądy', 'rows' => [['cells' => $phases('current')]]],
             ],
-        ]);
+        ]));
     }
 }
