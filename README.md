@@ -128,7 +128,8 @@ Na minikomputerze otwórz `/kiosk`; ekran wyświetlany pod tym adresem można wy
 „Ekrany” z telefonu w tej samej sieci. Adresy `/d/<nazwa>` pozostają niezależne od wyboru kiosku.
 Instrukcja uruchomienia Chromium i zabezpieczenia sieci znajduje się w `KIOSK.md`.
 Gdy aplikacja i kiosk działają na jednej maszynie Debian, instalację automatyzuje
-`deploy/setup-kiosk.sh` (opis w `KIOSK.md`).
+`deploy/setup-kiosk.sh` (opis w `KIOSK.md`). Opcjonalnie `deploy/setup-boot-splash.sh`
+ukrywa komunikaty bootowania i pokazuje splash Plymouth przed ekranem IP.
 
 Wartości wyliczane (do ekranów, progów i powiadomień jak zwykłe wartości): `demand_current` (średnia bieżącego okresu),
 `demand_forecast` (prognoza na koniec okresu), `demand_previous`, `demand_peak_day`, `demand_peak_month`,

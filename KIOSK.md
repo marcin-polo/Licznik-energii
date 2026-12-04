@@ -73,6 +73,48 @@ the matching block in `deploy/setup-kiosk.sh`) to display it longer.
 Use the manual "Mini PC" steps below when the application runs on a different
 machine or the display uses another desktop/session.
 
+## Quiet boot with a Plymouth splash (optional)
+
+After the all-in-one install, `deploy/setup-boot-splash.sh` can hide the normal
+boot messages and show a Plymouth splash (spinner by default) until the IP
+screen appears:
+
+```sh
+sudo bash deploy/setup-boot-splash.sh
+sudo reboot
+```
+
+The script installs `plymouth` and `plymouth-themes`, selects the theme with
+`plymouth-set-default-theme` (which writes `Theme=spinner` to
+`/etc/plymouth/plymouthd.conf` and rebuilds the initramfs), and sets
+`GRUB_TIMEOUT=0`, `GRUB_TIMEOUT_STYLE=hidden` plus `quiet splash loglevel=3
+vt.global_cursor_default=0 systemd.show_status=0` on the kernel command line.
+Other kernel parameters are preserved. It backs up `/etc/default/grub` before
+editing and runs `update-grub`.
+
+A drop-in for `kiosk-show-ip.service` stops Plymouth before the IP is printed,
+so the sequence is: splash/logo -> IP on tty1 -> LightDM -> kiosk.
+
+Choose another theme with `PLYMOUTH_THEME` (list them with
+`plymouth-set-default-theme -l`) and optionally reboot automatically:
+
+```sh
+sudo PLYMOUTH_THEME=spinner AUTO_REBOOT=1 bash deploy/setup-boot-splash.sh
+```
+
+The GRUB menu is hidden; hold Shift during a BIOS boot or press Esc repeatedly
+during a UEFI boot to show it when needed. Plymouth can behave differently on
+some GPUs and virtual machines. If the screen stays black, switch to another
+virtual terminal (Ctrl+Alt+F2) and restore the backup, for example:
+
+```sh
+sudo cp /etc/default/grub.bak.YYYYMMDD-HHMMSS /etc/default/grub
+sudo update-grub
+```
+
+A custom logo instead of the spinner requires a Plymouth theme with an image;
+the built-in `spinner` theme is enough to hide the boot messages.
+
 ## Mini PC
 
 1. Install a supported Debian release, a lightweight graphical desktop/session,
