@@ -21,6 +21,46 @@ clients, while `/d/moc` and other `/d/<name>` URLs remain independent.
    a few seconds. If another admin saved meanwhile, refresh the panel and
    reapply your changes rather than overwriting them.
 
+## All-in-one install (application server + kiosk on one Debian machine)
+
+For a single mini PC that runs both the PHP application and the Chromium kiosk,
+`deploy/setup-kiosk.sh` automates the steps in this document. It targets a fresh
+Debian 13 (trixie) installation and must run as root:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git
+sudo git clone --branch main https://github.com/marcin-polo/Licznik-energii.git /home/marcin/Licznik-energii
+sudo bash /home/marcin/Licznik-energii/deploy/setup-kiosk.sh
+sudo reboot
+```
+
+The script:
+
+- installs git, OpenSSH, PHP, LightDM, Openbox, Xorg and Chromium,
+- clones or fast-forwards the project in `/home/marcin/Licznik-energii`,
+- writes `/etc/licznik-energii.env` (only if missing) and keeps `data/` and
+  `config/` outside git,
+- installs `licznik-web.service` (PHP on port 8080) and `licznik-poller.service`,
+- creates the unprivileged `kiosk` user and enables LightDM autologin to Openbox,
+- starts Chromium in kiosk mode on `http://127.0.0.1:8080/kiosk`,
+- shows the machine IP on tty1 for 3 seconds before LightDM switches to tty7.
+
+Override defaults with environment variables, for example:
+
+```sh
+sudo REPO_DIR=/opt/Licznik-energii KIOSK_USER=kiosk bash deploy/setup-kiosk.sh
+```
+
+After reboot, open `http://SERVER_IP:8080/admin.php` from the phone, change the
+default password and select the kiosk screen as described above. If the IP is
+not visible on the monitor, check the VM/host console rather than the kiosk
+session; increase the `sleep 3` in `/usr/local/bin/show-ip-then-wait.sh` (and in
+the matching block in `deploy/setup-kiosk.sh`) to display it longer.
+
+Use the manual "Mini PC" steps below when the application runs on a different
+machine or the display uses another desktop/session.
+
 ## Mini PC
 
 1. Install a supported Debian release, a lightweight graphical desktop/session,
